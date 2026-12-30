@@ -220,6 +220,26 @@ def build_structure_manifest(model: nn.Module) -> Dict[str, Any]:
             elif isinstance(mod, iv.GroupInt8Linear):
                 entry["weight_dtype"] = str(mod.bias.dtype).replace("torch.", "") if mod.bias is not None else "float16"
                 entry["group_size"] = int(mod.group_size)
+            elif isinstance(mod, iv.LatticeLinear):
+                entry["group_size"] = int(mod.group_size)
+                entry["residual"] = bool(mod.residual)
+                entry["scale2_div"] = float(mod.scale2_div)
+                entry["weight_dtype"] = mod.weight_dtype_str
+                if mod._non_owning_shared and mod._shared_source_name:
+                    entry["shared_from"] = mod._shared_source_name
+            elif isinstance(mod, iv.LatticeEmbedding):
+                entry["num_embeddings"] = int(mod.num_embeddings)
+                entry["embedding_dim"] = int(mod.embedding_dim)
+                entry["group_size"] = int(mod.group_size)
+                entry["residual"] = bool(mod.residual)
+                entry["scale2_div"] = float(mod.scale2_div)
+                entry["padding_idx"] = mod.padding_idx
+                entry["weight_dtype"] = mod.weight_dtype_str
+                if mod._non_owning_shared and mod._shared_source_name:
+                    entry["shared_from"] = mod._shared_source_name
+            elif isinstance(mod, iv.GroupInt4Linear):
+                entry["group_size"] = int(mod.group_size)
+                entry["weight_dtype"] = mod.weight_dtype_str
             manifest["custom_modules"][name] = entry
         if all(hasattr(mod, a) for a in ("gate_proj", "up_proj", "down_proj")):
             try:
@@ -377,6 +397,27 @@ def load_compressed_checkpoint(ckpt_dir: str, device: str = "cpu", dtype: Option
                     in_f, out_f, int(entry.get("group_size", 128)),
                     bias=bias, dtype=default_dtype, device=ctx,
                 )
+            elif kind == "lattice":
+                mod = iv.LatticeLinear(
+                    in_f, out_f, int(entry.get("group_size", 16)),
+                    residual=bool(entry.get("residual", False)),
+                    scale2_div=float(entry.get("scale2_div", 8.0)),
+                    bias=bias, weight_dtype=_dtype_from_str(entry.get("weight_dtype", "bfloat16")), device=ctx,
+                )
+            elif kind == "lattice_embedding":
+                mod = iv.LatticeEmbedding(
+                    int(entry["num_embeddings"]), int(entry["embedding_dim"]),
+                    group_size=int(entry.get("group_size", 16)),
+                    residual=bool(entry.get("residual", False)),
+                    scale2_div=float(entry.get("scale2_div", 8.0)),
+                    weight_dtype=_dtype_from_str(entry.get("weight_dtype", "bfloat16")),
+                    padding_idx=entry.get("padding_idx"), device=ctx,
+                )
+            elif kind == "int4_group_packed":
+                mod = iv.GroupInt4Linear(
+                    in_f, out_f, int(entry.get("group_size", 64)),
+                    bias=bias, weight_dtype=_dtype_from_str(entry.get("weight_dtype", "bfloat16")), device=ctx,
+                )
             else:
                 raise ValueError(f"unknown custom module kind {kind}")
             set_module_by_name(model, name, mod)
@@ -418,6 +459,15 @@ def load_compressed_checkpoint(ckpt_dir: str, device: str = "cpu", dtype: Option
                     pass
         else:
             model.to(device)
+
+    # Re-link shared code buffers (e.g. tied embed_tokens / lm_head) so storage is shared once.
+    for name, entry in structure.get("custom_modules", {}).items():
+        src_name = entry.get("shared_from")
+        if src_name:
+            src_mod = model.get_submodule(src_name)
+            mod = model.get_submodule(name)
+            if hasattr(mod, "share_storage_from") and isinstance(src_mod, (iv.LatticeLinear, iv.LatticeEmbedding)):
+                mod.share_storage_from(src_mod, src_name)
     return model
 
 

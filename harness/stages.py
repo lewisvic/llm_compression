@@ -227,15 +227,15 @@ def account_model(model: nn.Module) -> Dict[str, Any]:
         generic_bytes += n * p.element_size()
         dtype_elems[str(p.dtype)] = dtype_elems.get(str(p.dtype), 0) + n
 
-    custom_params = sum(s["stored_params"] for s in custom_stats.values())
-    custom_bytes = sum(s["stored_bytes"] for s in custom_stats.values())
-    int_elems = sum(s["integer_elements"] for s in custom_stats.values())
-    int_bytes = sum(s["integer_bytes"] for s in custom_stats.values())
+    custom_params = sum(s["stored_params"] for n, s in custom_stats.items() if not s.get("_non_owning_shared"))
+    custom_bytes = sum(s["stored_bytes"] for n, s in custom_stats.items() if not s.get("_non_owning_shared"))
+    int_elems = sum(s["integer_elements"] for n, s in custom_stats.items() if not s.get("_non_owning_shared"))
+    int_bytes = sum(s["integer_bytes"] for n, s in custom_stats.items() if not s.get("_non_owning_shared"))
     total_params = generic_elems + custom_params
     total_bytes = generic_bytes + custom_bytes
     by_kind: Dict[str, int] = {}
     for name, m in model.named_modules():
-        if isinstance(m, iv.CUSTOM_MODULE_TYPES):
+        if isinstance(m, iv.CUSTOM_MODULE_TYPES) and not getattr(m, "_non_owning_shared", False):
             k = m.storage_stats()["kind"]
             by_kind[k] = by_kind.get(k, 0) + 1
     return {

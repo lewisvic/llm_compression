@@ -21,6 +21,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from .lattice import G_DIM as LAT_G, R_BOUND as LAT_R, lattice_unrank
 from .model_utils import (
     find_decoder_layers,
     find_mlp_modules,
@@ -612,7 +613,324 @@ class GroupInt8Linear(nn.Module):
             ],
         }
 
-CUSTOM_MODULE_TYPES = (FactorizedLinear, SparseLinear, VQLinear, Int8Linear, GroupInt8Linear)
+class LatticeLinear(nn.Module):
+    """16D lattice-coded linear layer (blog Step 9 + optional Step 11 residual code).
+
+    Stored representation per output row:
+      * codes: int64 (n_groups,) of indices in [0, 9019406024611131553) — one integer per 16 weights
+      * scales: fp16 (1 per row, shared by all groups in that row)
+      * codes2 (optional, residual=True): second integer per group at scale s1/scale2_div
+    Decoded dense weights are cached during inference (torch.is_grad_enabled() == False)
+    for speed, exactly like GroupInt8Linear / VQLinear. Storage stats count only the
+    stored codes/scales/bias (never the runtime cache).
+    """
+
+    def __init__(
+        self,
+        in_features: int,
+        out_features: int,
+        group_size: int = 16,
+        residual: bool = False,
+        scale2_div: float = 8.0,
+        bias: bool = False,
+        weight_dtype: torch.dtype = torch.bfloat16,
+        device=None,
+    ):
+        super().__init__()
+        if group_size != 16 or in_features % group_size != 0:
+            raise ValueError(f"lattice code requires group_size=16 and 16 | in_features; got {group_size}, {in_features}")
+        self.in_features = int(in_features)
+        self.out_features = int(out_features)
+        self.group_size = int(group_size)
+        self.n_groups = int(in_features) // 16
+        self.residual = bool(residual)
+        self.scale2_div = float(scale2_div)
+        self.weight_dtype_str = str(weight_dtype).replace("torch.", "")
+        self.register_buffer("codes", torch.zeros((out_features, self.n_groups), dtype=torch.int64, device=device))
+        self.register_buffer("scales", torch.zeros(out_features, dtype=torch.float16, device=device))
+        self.register_buffer("codes2", torch.zeros((out_features, self.n_groups), dtype=torch.int64, device=device) if residual else None)
+        if bias:
+            self.bias = nn.Parameter(torch.zeros(out_features, dtype=weight_dtype, device=device))
+        else:
+            self.register_parameter("bias", None)
+        self._cache: Optional[torch.Tensor] = None
+        self._non_owning_shared = False
+        self._shared_source_name: Optional[str] = None
+
+    @property
+    def weight_dtype(self) -> torch.dtype:
+        return getattr(torch, self.weight_dtype_str)
+
+    def _apply(self, fn, recurse=True):
+        self._cache = None
+        return super()._apply(fn, recurse)
+
+    def _load_from_state_dict(self, *args, **kwargs):
+        self._cache = None
+        return super()._load_from_state_dict(*args, **kwargs)
+
+    def invalidate_cache(self):
+        self._cache = None
+
+    def share_storage_from(self, other: "LatticeLinear", source_name: Optional[str] = None):
+        """Share codes/scales buffers with another lattice module (e.g. tied embed/lm_head)."""
+        assert other.group_size == self.group_size and other.n_groups == self.n_groups
+        self.codes = other.codes
+        self.scales = other.scales
+        self.codes2 = other.codes2 if other.codes2 is not None else None
+        self.residual = bool(other.residual and other.codes2 is not None)
+        self.scale2_div = float(other.scale2_div)
+        self.weight_dtype_str = other.weight_dtype_str
+        self._non_owning_shared = True
+        self._shared_source_name = source_name
+        self._cache = None
+
+    def _decode_rows_fp32(self, r0: int, r1: int) -> torch.Tensor:
+        from .lattice import get_lattice_table
+        table, _ = get_lattice_table(self.codes.device)
+        nr = r1 - r0
+        ng = self.n_groups
+        z1 = lattice_unrank(self.codes[r0:r1].reshape(-1), table=table).reshape(nr, ng, LAT_G).float()
+        s1 = self.scales[r0:r1].float().view(nr, 1, 1)
+        w = z1 * s1
+        if self.codes2 is not None:
+            z2 = lattice_unrank(self.codes2[r0:r1].reshape(-1), table=table).reshape(nr, ng, LAT_G).float()
+            s2 = (self.scales[r0:r1].float() / self.scale2_div).view(nr, 1, 1)
+            w = w + z2 * s2
+        return w.reshape(nr, self.in_features)
+
+    def dense_weight(self) -> torch.Tensor:
+        if not torch.is_grad_enabled() and self._cache is not None:
+            return self._cache
+        w = torch.empty((self.out_features, self.in_features), dtype=self.weight_dtype, device=self.codes.device)
+        rows_per_chunk = max(1, min(self.out_features, 32768 // max(1, self.n_groups)))
+        if torch.is_grad_enabled():
+            chunks = []
+            for r0 in range(0, self.out_features, rows_per_chunk):
+                r1 = min(self.out_features, r0 + rows_per_chunk)
+                chunks.append(self._decode_rows_fp32(r0, r1).to(self.weight_dtype))
+            w_out = torch.cat(chunks, dim=0)
+        else:
+            with torch.no_grad():
+                for r0 in range(0, self.out_features, rows_per_chunk):
+                    r1 = min(self.out_features, r0 + rows_per_chunk)
+                    w[r0:r1].copy_(self._decode_rows_fp32(r0, r1).to(self.weight_dtype))
+            w_out = w
+            self._cache = w_out
+        return w_out
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        w = self.dense_weight()
+        if w.dtype != x.dtype:
+            w = w.to(x.dtype)
+        return F.linear(x, w, self.bias)
+
+    def storage_stats(self) -> Dict[str, Any]:
+        c_bytes = self.codes.numel() * self.codes.element_size()
+        s_bytes = self.scales.numel() * self.scales.element_size()
+        c2_bytes = self.codes2.numel() * self.codes2.element_size() if self.codes2 is not None else 0
+        c2_elems = self.codes2.numel() if self.codes2 is not None else 0
+        bias_elems = self.bias.numel() if self.bias is not None else 0
+        bias_bytes = self.bias.numel() * self.bias.element_size() if self.bias is not None else 0
+        return {
+            "kind": "lattice",
+            "stored_params": self.codes.numel() + c2_elems + self.scales.numel() + bias_elems,
+            "integer_elements": self.codes.numel() + c2_elems,
+            "integer_bytes": c_bytes + c2_bytes,
+            "stored_bytes": c_bytes + c2_bytes + s_bytes + bias_bytes,
+            "group_size": self.group_size,
+            "n_codes_per_group": 2 if self.codes2 is not None else 1,
+            "code_dim": LAT_G,
+            "radius_sq_max": LAT_R,
+            "_non_owning_shared": bool(self._non_owning_shared),
+            "tensors": [(tuple(t.shape), str(t.dtype)) for t in self.storage_tensors()],
+        }
+
+    def storage_tensors(self) -> List[torch.Tensor]:
+        ts = [self.codes, self.scales]
+        if self.codes2 is not None:
+            ts.append(self.codes2)
+        if self.bias is not None:
+            ts.append(self.bias)
+        return ts
+
+
+class LatticeEmbedding(nn.Module):
+    """Lattice-coded token embedding table.
+
+    Unlike cached linear weights, forward() decodes only the unique token IDs in the
+    current batch, so the full dense embedding table is NEVER materialized in HBM.
+    """
+
+    def __init__(
+        self,
+        num_embeddings: int,
+        embedding_dim: int,
+        group_size: int = 16,
+        residual: bool = False,
+        scale2_div: float = 8.0,
+        weight_dtype: torch.dtype = torch.bfloat16,
+        padding_idx: Optional[int] = None,
+        device=None,
+    ):
+        super().__init__()
+        if group_size != 16 or embedding_dim % group_size != 0:
+            raise ValueError(f"lattice embedding requires group_size=16 and 16 | embedding_dim; got {group_size}, {embedding_dim}")
+        self.num_embeddings = int(num_embeddings)
+        self.embedding_dim = int(embedding_dim)
+        self.in_features = int(embedding_dim)
+        self.out_features = int(num_embeddings)
+        self.group_size = int(group_size)
+        self.n_groups = int(embedding_dim) // 16
+        self.residual = bool(residual)
+        self.scale2_div = float(scale2_div)
+        self.padding_idx = padding_idx
+        self.weight_dtype_str = str(weight_dtype).replace("torch.", "")
+        self.register_buffer("codes", torch.zeros((num_embeddings, self.n_groups), dtype=torch.int64, device=device))
+        self.register_buffer("scales", torch.zeros(num_embeddings, dtype=torch.float16, device=device))
+        self.register_buffer("codes2", torch.zeros((num_embeddings, self.n_groups), dtype=torch.int64, device=device) if residual else None)
+        self.register_parameter("bias", None)
+        self._non_owning_shared = False
+        self._shared_source_name: Optional[str] = None
+
+    @property
+    def weight_dtype(self) -> torch.dtype:
+        return getattr(torch, self.weight_dtype_str)
+
+    def _decode_token_ids(self, token_ids: torch.Tensor) -> torch.Tensor:
+        from .lattice import get_lattice_table
+        table, _ = get_lattice_table(self.codes.device)
+        ng = self.n_groups
+        out = torch.empty(token_ids.numel(), self.embedding_dim, dtype=self.weight_dtype, device=self.codes.device)
+        chunk = max(1, 131072 // max(1, ng))
+        for s in range(0, token_ids.numel(), chunk):
+            e = min(token_ids.numel(), s + chunk)
+            ids = token_ids[s:e]
+            z1 = lattice_unrank(self.codes[ids].reshape(-1), table=table).reshape(e - s, ng, LAT_G).float()
+            s1 = self.scales[ids].float().view(e - s, 1, 1)
+            w = z1 * s1
+            if self.codes2 is not None:
+                z2 = lattice_unrank(self.codes2[ids].reshape(-1), table=table).reshape(e - s, ng, LAT_G).float()
+                w = w + z2 * (s1 / self.scale2_div)
+            out[s:e].copy_(w.reshape(e - s, self.embedding_dim).to(self.weight_dtype))
+        return out
+
+    def forward(self, input_ids: torch.Tensor) -> torch.Tensor:
+        flat = input_ids.reshape(-1)
+        uniq, inv = torch.unique(flat, sorted=True, return_inverse=True)
+        out_u = self._decode_token_ids(uniq)
+        out = out_u[inv].reshape(*input_ids.shape, self.embedding_dim)
+        return out
+
+    def storage_stats(self) -> Dict[str, Any]:
+        c_bytes = self.codes.numel() * self.codes.element_size()
+        s_bytes = self.scales.numel() * self.scales.element_size()
+        c2_bytes = self.codes2.numel() * self.codes2.element_size() if self.codes2 is not None else 0
+        c2_elems = self.codes2.numel() if self.codes2 is not None else 0
+        return {
+            "kind": "lattice_embedding",
+            "stored_params": self.codes.numel() + c2_elems + self.scales.numel(),
+            "integer_elements": self.codes.numel() + c2_elems,
+            "integer_bytes": c_bytes + c2_bytes,
+            "stored_bytes": c_bytes + c2_bytes + s_bytes,
+            "group_size": self.group_size,
+            "n_codes_per_group": 2 if self.codes2 is not None else 1,
+            "_non_owning_shared": bool(self._non_owning_shared),
+            "tensors": [(tuple(t.shape), str(t.dtype)) for t in self.storage_tensors()],
+        }
+
+    def storage_tensors(self) -> List[torch.Tensor]:
+        ts = [self.codes, self.scales]
+        if self.codes2 is not None:
+            ts.append(self.codes2)
+        return ts
+
+
+class GroupInt4Linear(nn.Module):
+    """Packed symmetric int4 group-quantized linear (two 4-bit weights per uint8 byte).
+
+    Used as a quantization comparison/fallback against lattice codes.
+    """
+
+    def __init__(self, in_features: int, out_features: int, group_size: int = 64,
+                 bias: bool = False, weight_dtype: torch.dtype = torch.bfloat16, device=None):
+        super().__init__()
+        if group_size <= 0 or in_features % group_size != 0 or in_features % 2 != 0:
+            raise ValueError(f"invalid group_size={group_size} for in_features={in_features}")
+        self.in_features = int(in_features)
+        self.out_features = int(out_features)
+        self.group_size = int(group_size)
+        self.n_groups = int(in_features) // int(group_size)
+        self.weight_dtype_str = str(weight_dtype).replace("torch.", "")
+        self.register_buffer("qweight", torch.zeros(out_features, in_features // 2, dtype=torch.uint8, device=device))
+        self.register_buffer("scales", torch.zeros(out_features, self.n_groups, dtype=torch.float16, device=device))
+        if bias:
+            self.bias = nn.Parameter(torch.zeros(out_features, dtype=weight_dtype, device=device))
+        else:
+            self.register_parameter("bias", None)
+        self._cache: Optional[torch.Tensor] = None
+
+    @property
+    def weight_dtype(self) -> torch.dtype:
+        return getattr(torch, self.weight_dtype_str)
+
+    def _apply(self, fn, recurse=True):
+        self._cache = None
+        return super()._apply(fn, recurse)
+
+    def _load_from_state_dict(self, *args, **kwargs):
+        self._cache = None
+        return super()._load_from_state_dict(*args, **kwargs)
+
+    def invalidate_cache(self):
+        self._cache = None
+
+    def dense_weight(self) -> torch.Tensor:
+        if not torch.is_grad_enabled() and self._cache is not None:
+            return self._cache
+        lo = (self.qweight & 0x0F).to(torch.int16)
+        hi = ((self.qweight >> 4) & 0x0F).to(torch.int16)
+        lo = torch.where(lo >= 8, lo - 16, lo).float()
+        hi = torch.where(hi >= 8, hi - 16, hi).float()
+        q = torch.stack([lo, hi], dim=-1).reshape(self.out_features, self.in_features)
+        q = q.reshape(self.out_features, self.n_groups, self.group_size) * self.scales.float().unsqueeze(-1)
+        w = q.reshape(self.out_features, self.in_features).to(self.weight_dtype)
+        if not torch.is_grad_enabled():
+            self._cache = w
+        return w
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        w = self.dense_weight()
+        if w.dtype != x.dtype:
+            w = w.to(x.dtype)
+        return F.linear(x, w, self.bias)
+
+    def storage_stats(self) -> Dict[str, Any]:
+        q_bytes = self.qweight.numel() * self.qweight.element_size()
+        s_bytes = self.scales.numel() * self.scales.element_size()
+        bias_elems = self.bias.numel() if self.bias is not None else 0
+        bias_bytes = self.bias.numel() * self.bias.element_size() if self.bias is not None else 0
+        return {
+            "kind": "int4_group_packed",
+            "stored_params": self.qweight.numel() + self.scales.numel() + bias_elems,
+            "integer_elements": self.qweight.numel(),
+            "integer_bytes": q_bytes,
+            "stored_bytes": q_bytes + s_bytes + bias_bytes,
+            "group_size": self.group_size,
+            "weight_bits": 4,
+            "tensors": [(tuple(t.shape), str(t.dtype)) for t in self.storage_tensors()],
+        }
+
+    def storage_tensors(self) -> List[torch.Tensor]:
+        ts = [self.qweight, self.scales]
+        if self.bias is not None:
+            ts.append(self.bias)
+        return ts
+
+
+
+CUSTOM_MODULE_TYPES = (FactorizedLinear, SparseLinear, VQLinear, Int8Linear, GroupInt8Linear,
+                       LatticeLinear, LatticeEmbedding, GroupInt4Linear)
 
 
 # ---------------------------------------------------------------------------
