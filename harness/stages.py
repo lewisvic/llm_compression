@@ -1300,7 +1300,45 @@ def stage_quant_gptq(
         "elapsed_s": time.time() - t0,
     }
 
+
+
+def stage_recover(
+    model: nn.Module,
+    batches: Sequence[torch.Tensor],
+    cfg: Dict[str, Any],
+    context: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Post-compression recovery of lattice row scales (+ optional norms) against teacher outputs/hidden states."""
+    t0 = time.time()
+    teacher = (context or {}).get("recovery_teacher")
+    if teacher is None:
+        raise ValueError("stage_recover requires context['recovery_teacher'] (precomputed before compression)")
+    info = iv.recover_lattice_scales(
+        model,
+        batches,
+        teacher,
+        steps=int(cfg.get("steps", 200)),
+        micro_batch_size=int(cfg.get("micro_batch_size", 4)),
+        lr_scales=float(cfg.get("lr_scales", 3e-4)),
+        lr_norms=float(cfg.get("lr_norms", 1e-4)),
+        train_norms=bool(cfg.get("train_norms", True)),
+        w_kl=float(cfg.get("w_kl", 1.0)),
+        w_ce=float(cfg.get("w_ce", 1.0)),
+        w_hid=float(cfg.get("w_hid", 1.0)),
+        temp=float(cfg.get("temp", 1.0)),
+        wrong_weight=float(cfg.get("wrong_weight", 3.0)),
+        grad_clip=float(cfg.get("grad_clip", 1.0)),
+        time_limit_s=cfg.get("time_limit_s"),
+        seed=int(cfg.get("seed", 0)),
+    )
+    info.update({"stage": "recover", "config": cfg, "elapsed_s": time.time() - t0})
+    return info
+
+
 STAGE_REGISTRY: Dict[str, Callable[..., Dict[str, Any]]] = {
+    "recover": stage_recover,
+    "recover_scales": stage_recover,
+    "distill_scales": stage_recover,
     "prune_mlp": stage_prune_mlp,
     "ffn_pruning": stage_prune_mlp,
     "lowrank_svd": stage_lowrank_svd,

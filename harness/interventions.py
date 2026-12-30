@@ -691,11 +691,14 @@ class LatticeLinear(nn.Module):
         nr = r1 - r0
         ng = self.n_groups
         z1 = lattice_unrank(self.codes[r0:r1].reshape(-1), table=table).reshape(nr, ng, LAT_G).float()
-        s1 = self.scales[r0:r1].float().view(nr, 1, 1)
+        # Round scale to fp16 in forward even during scale recovery (where master scales are fp32)
+        # so training forward pass matches deployed fp16-scale decoding exactly.
+        s1_f = self.scales[r0:r1].to(torch.float16).float()
+        s1 = s1_f.view(nr, 1, 1)
         w = z1 * s1
         if self.codes2 is not None:
             z2 = lattice_unrank(self.codes2[r0:r1].reshape(-1), table=table).reshape(nr, ng, LAT_G).float()
-            s2 = (self.scales[r0:r1].float() / self.scale2_div).view(nr, 1, 1)
+            s2 = (s1_f / self.scale2_div).view(nr, 1, 1)
             w = w + z2 * s2
         return w.reshape(nr, self.in_features)
 
@@ -1558,5 +1561,252 @@ def distill_recover(
         "trainable_params": int(sum(p.numel() for p in trainable_params)),
         "lr": lr,
         "trainable_mode": trainable,
+        "elapsed_s": time.time() - t0,
+    }
+
+
+
+@torch.no_grad()
+def collect_recovery_teacher(
+    model: nn.Module,
+    input_batches: Sequence[torch.Tensor],
+    topk: int = 256,
+) -> Dict[str, Any]:
+    """Precompute teacher top-k logits and lm_head input hidden states BEFORE compression."""
+    was_training = model.training
+    model.eval()
+    lm_head = model.get_output_embeddings()
+    captured_h: List[torch.Tensor] = []
+    handle = lm_head.register_forward_pre_hook(
+        lambda m, a: captured_h.append(a[0].detach().to("cpu", dtype=torch.float16))
+    )
+    vals_list, idx_list, hid_list = [], [], []
+    dev = next(model.parameters()).device
+    try:
+        for b in input_batches:
+            b_gpu = b.to(dev)
+            captured_h.clear()
+            out = model(input_ids=b_gpu, use_cache=False)
+            logits = out.logits
+            vals, idx = torch.topk(logits.float(), k=topk, dim=-1)
+            vals_list.append(vals.to("cpu", dtype=torch.float16))
+            idx_list.append(idx.to("cpu", dtype=torch.int32))
+            hid_list.append(captured_h[-1])
+            del out, logits
+    finally:
+        handle.remove()
+        model.train(was_training)
+    return {"vals": vals_list, "idx": idx_list, "hid": hid_list, "topk": topk}
+
+
+def recover_lattice_scales(
+    model: nn.Module,
+    input_batches: Sequence[torch.Tensor],
+    teacher: Dict[str, Any],
+    steps: int = 200,
+    micro_batch_size: int = 4,
+    lr_scales: float = 3e-4,
+    lr_norms: float = 1e-4,
+    train_norms: bool = True,
+    train_embedding_scales: bool = False,
+    w_kl: float = 1.0,
+    w_ce: float = 1.0,
+    w_hid: float = 1.0,
+    temp: float = 1.0,
+    wrong_weight: float = 3.0,
+    grad_clip: float = 1.0,
+    time_limit_s: Optional[float] = None,
+    seed: int = 0,
+) -> Dict[str, Any]:
+    """Brief recovery on dev/calibration text matching teacher probabilities, greedy tokens and hidden states.
+
+    Trains ONLY continuous per-row scales of LatticeLinear (rounded to fp16 in forward) and optionally
+    1D RMSNorm weights. Adds ZERO extra stored code integers. Inspired by blog Steps 3-4 and footnote 5
+    (extra loss weight on positions where the compressed model errs).
+    """
+    import torch.nn.functional as F
+
+    if not input_batches or not teacher:
+        return {"skipped": True, "reason": "no input batches or teacher targets"}
+
+    torch.manual_seed(seed)
+    dev = next(model.parameters()).device
+    lm_head = model.get_output_embeddings()
+    vocab_size = int(getattr(lm_head, "out_features", None) or lm_head.weight.shape[0])
+
+    # Collect all flat (micro_batch_size, T) slices aligned with teacher entries
+    seq_chunks = []  # list of (token_tensor_cpu, teacher_idx_in_lists)
+    flat_tokens = []
+    flat_v = []
+    flat_i = []
+    flat_h = []
+    t_len = None
+    for b_idx, b in enumerate(input_batches):
+        if b_idx >= len(teacher["vals"]):
+            break
+        bc = b.detach().to("cpu")
+        if bc.ndim == 1:
+            bc = bc.unsqueeze(0)
+        v = teacher["vals"][b_idx]
+        ii = teacher["idx"][b_idx]
+        hh = teacher["hid"][b_idx]
+        if bc.shape[0] != v.shape[0]:
+            continue
+        t_len = bc.shape[1]
+        for s in range(0, bc.shape[0] - micro_batch_size + 1, micro_batch_size):
+            flat_tokens.append(bc[s:s + micro_batch_size])
+            flat_v.append(v[s:s + micro_batch_size])
+            flat_i.append(ii[s:s + micro_batch_size])
+            flat_h.append(hh[s:s + micro_batch_size])
+    if not flat_tokens:
+        return {"skipped": True, "reason": "no aligned microbatches"}
+
+    n_micro = len(flat_tokens)
+    order = list(range(n_micro))
+
+    # Freeze everything first
+    for p in model.parameters():
+        p.requires_grad_(False)
+
+    # Prepare trainable scales as temporary fp32 registered buffers on LatticeLinear modules
+    scale_bufs: List[Tuple[nn.Module, torch.Tensor]] = []
+    scale_params: List[torch.Tensor] = []
+    for mod in model.modules():
+        if isinstance(mod, LatticeLinear):
+            mod.invalidate_cache()
+            # Reassign buffer scales as fp32 leaf tensor with requires_grad=True
+            s_fp32 = mod.scales.detach().to(device=dev, dtype=torch.float32).clone()
+            mod.scales = s_fp32  # replaces entry in _buffers
+            mod.scales.requires_grad_(True)
+            scale_bufs.append((mod, mod.scales))
+            scale_params.append(mod.scales)
+        elif isinstance(mod, LatticeEmbedding) and train_embedding_scales:
+            mod.scales.requires_grad_(False)
+
+    norm_params: List[torch.Tensor] = []
+    if train_norms:
+        for pname, p in model.named_parameters():
+            if "norm" in pname.lower() and p.ndim == 1 and p.is_floating_point():
+                p.requires_grad_(True)
+                norm_params.append(p)
+
+    param_groups = []
+    if scale_params:
+        param_groups.append({"params": scale_params, "lr": float(lr_scales)})
+    if norm_params:
+        param_groups.append({"params": norm_params, "lr": float(lr_norms)})
+    if not param_groups:
+        return {"skipped": True, "reason": "no trainable scales or norms found"}
+
+    opt = torch.optim.AdamW(param_groups, weight_decay=0.0, eps=1e-8)
+    was_training = model.training
+    model.eval()
+
+    # Capture student input to lm_head
+    s_hid_box: List[torch.Tensor] = []
+    def _lm_pre_hook(m, a):
+        s_hid_box.append(a[0])
+    h_handle = lm_head.register_forward_pre_hook(_lm_pre_hook)
+
+    rng = torch.Generator().manual_seed(seed)
+    perm = torch.randperm(n_micro, generator=rng).tolist()
+    ptr = 0
+    t0 = time.time()
+    hist = []
+    all_params = scale_params + norm_params
+
+    try:
+        for step in range(int(steps)):
+            if time_limit_s is not None and (time.time() - t0) > float(time_limit_s):
+                break
+            if ptr >= n_micro:
+                perm = torch.randperm(n_micro, generator=rng).tolist()
+                ptr = 0
+            m_idx = perm[ptr]
+            ptr += 1
+
+            tok = flat_tokens[m_idx].to(dev)
+            tv = flat_v[m_idx].to(dev).float()
+            ti = flat_i[m_idx].to(dev).long()
+            th = flat_h[m_idx].to(dev).float()
+
+            opt.zero_grad(set_to_none=True)
+            s_hid_box.clear()
+            with torch.enable_grad():
+                out = model(input_ids=tok, use_cache=False)
+                logits = out.logits.float() / float(temp)
+                # Student greedy top-1 before detach for wrong-position mask
+                with torch.no_grad():
+                    student_top1 = out.logits.argmax(dim=-1)
+                    teacher_top1 = ti[..., 0]
+                    wrong = student_top1 != teacher_top1
+
+                # KL on teacher top-k support (renormalized teacher top-k distribution)
+                log_p_s_top = torch.log_softmax(logits, dim=-1).gather(-1, ti)
+                log_p_t_top = torch.log_softmax(tv / float(temp), dim=-1)
+                p_t_top = log_p_t_top.exp()
+                kl_tok = (p_t_top * (log_p_t_top - log_p_s_top)).sum(dim=-1)  # (B, T)
+
+                # CE on teacher greedy token at all positions with extra weight on mistakes
+                # Use log_p_s_top[:, :, 0] (index 0 is teacher argmax since topk sorted desc)
+                ce_tok = -log_p_s_top[..., 0]
+                pos_w = torch.where(wrong, torch.full_like(ce_tok, float(wrong_weight)), torch.ones_like(ce_tok))
+                ce_loss = (ce_tok * pos_w).sum() / pos_w.sum().clamp_min(1.0)
+                kl_loss = kl_tok.mean()
+
+                hid_loss = None
+                if s_hid_box and w_hid > 0:
+                    sh = s_hid_box[-1].float()
+                    hid_loss = (sh - th).pow(2).sum(dim=-1).mean() / th.pow(2).sum(dim=-1).mean().clamp_min(1e-8)
+
+                loss = float(w_kl) * kl_loss + float(w_ce) * ce_loss
+                if hid_loss is not None:
+                    loss = loss + float(w_hid) * (10.0 * hid_loss)
+                loss.backward()
+
+            # Detach graph inputs freed; clip grads
+            gn = torch.nn.utils.clip_grad_norm_(all_params, float(grad_clip)) if grad_clip and grad_clip > 0 else torch.tensor(0.0)
+            opt.step()
+            rec = {
+                "step": step,
+                "loss": float(loss.detach().cpu()),
+                "kl": float(kl_loss.detach().cpu()),
+                "ce": float(ce_loss.detach().cpu()),
+                "hid_rel": float(hid_loss.detach().cpu()) if hid_loss is not None else 0.0,
+                "wrong_frac": float(wrong.float().mean().detach().cpu()),
+                "grad_norm": float(gn.detach().cpu()),
+            }
+            hist.append(rec)
+            del out, logits, log_p_s_top
+            # Free lattice decoded dense caches if any were created outside grad mode
+            if step % 10 == 9:
+                for mod in model.modules():
+                    if hasattr(mod, "invalidate_cache"):
+                        mod.invalidate_cache()
+            if (step + 1) % 25 == 0 or step == 0:
+                print(f"[recover] step {step+1}/{steps} loss={rec['loss']:.4f} kl={rec['kl']:.4f} ce={rec['ce']:.4f} "
+                      f"hid_rel={rec['hid_rel']:.5f} wrong_frac={rec['wrong_frac']:.3f} elapsed={time.time()-t0:.1f}s", flush=True)
+    finally:
+        h_handle.remove()
+        # Restore fp16 scales as non-grad buffers and clear optimizer graph state
+        with torch.no_grad():
+            for mod, sbuf in scale_bufs:
+                s16 = sbuf.detach().to(dtype=torch.float16)
+                mod.scales = s16
+                mod.scales.requires_grad_(False)
+                if hasattr(mod, "invalidate_cache"):
+                    mod.invalidate_cache()
+        for p in model.parameters():
+            p.requires_grad_(False)
+        model.train(was_training)
+        torch.cuda.empty_cache()
+
+    return {
+        "steps_run": len(hist),
+        "initial": hist[0] if hist else None,
+        "final": hist[-1] if hist else None,
+        "n_scale_tensors": len(scale_params),
+        "n_scale_values": int(sum(s.numel() for s in scale_params)),
+        "n_norm_values": int(sum(p.numel() for p in norm_params)),
         "elapsed_s": time.time() - t0,
     }

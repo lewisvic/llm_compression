@@ -120,6 +120,45 @@ class TestLatticeStageAndGuardrail(unittest.TestCase):
             maxdiff = (y1 - y2).abs().max().item()
             self.assertEqual(maxdiff, 0.0, f"reload logit maxdiff {maxdiff}")
 
+
+    def test_recover_scales_accounting_and_save_reload(self):
+        from harness.pipeline import load_compressed_checkpoint, save_compressed_checkpoint
+        from harness.interventions import collect_recovery_teacher
+        model = self._tiny_model().to("cuda")
+        batches = [torch.randint(10, 900, (2, 64), device="cuda") for _ in range(8)]
+        teacher = collect_recovery_teacher(model, batches, topk=64)
+        st.run_stage(model, batches, "lattice", {
+            "method": "rtn",
+            "residual": True,
+            "include_visual": False,
+            "include_embed_tokens": False,
+            "include_lm_head": False,
+            "min_dim": 16,
+        })
+        acct_pre = st.account_model(model)
+        rep = st.run_stage(model, batches, "recover", {
+            "steps": 4, "micro_batch_size": 2, "lr_scales": 3e-3, "lr_norms": 1e-3, "teacher_topk": 64,
+        }, context={"recovery_teacher": teacher})
+        self.assertNotIn("skipped", rep, rep)
+        self.assertEqual(rep["steps_run"], 4)
+        acct_post = st.account_model(model)
+        self.assertEqual(acct_pre["stored_bytes"], acct_post["stored_bytes"])
+        self.assertEqual(acct_pre["stored_params"], acct_post["stored_params"])
+        from harness.interventions import LatticeLinear
+        for mod in model.modules():
+            if isinstance(mod, LatticeLinear):
+                self.assertEqual(mod.scales.dtype, torch.float16)
+                self.assertFalse(mod.scales.requires_grad)
+        ids = torch.randint(10, 900, (2, 16), device="cuda")
+        with torch.no_grad():
+            y1 = model(input_ids=ids, use_cache=False).logits.float()
+        with tempfile.TemporaryDirectory() as tmp:
+            save_compressed_checkpoint(model, tmp)
+            model2 = load_compressed_checkpoint(tmp, device="cuda")
+            with torch.no_grad():
+                y2 = model2(input_ids=ids, use_cache=False).logits.float()
+            self.assertEqual((y1 - y2).abs().max().item(), 0.0)
+
     def test_tier_guardrails(self):
         base = {
             "scores_flat": {

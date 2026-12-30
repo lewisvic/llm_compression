@@ -88,6 +88,15 @@ def main(argv=None):
     if distill_targets and batches:
         context["teacher_targets"] = st.collect_layer_outputs(model, batches, distill_targets, storage_dtype=torch.float32)
 
+    rec_cfgs = [s.get("cfg", {}) for s in stage_list if s.get("stage") in ("recover", "recover_scales", "distill_scales")]
+    if rec_cfgs and batches:
+        from harness.interventions import collect_recovery_teacher
+        max_tb = max(int(c.get("max_teacher_batches", len(batches))) for c in rec_cfgs)
+        topk = max(int(c.get("teacher_topk", 256)) for c in rec_cfgs)
+        t_tr = time.time()
+        context["recovery_teacher"] = collect_recovery_teacher(model, batches[:max_tb], topk=topk)
+        print(f"[search] collected recovery teacher targets on {len(batches[:max_tb])} batches in {time.time()-t_tr:.1f}s", flush=True)
+
     stage_reports = []
     for spec in stage_list:
         name = spec["stage"]
