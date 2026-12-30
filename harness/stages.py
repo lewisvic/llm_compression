@@ -996,12 +996,14 @@ def stage_lattice(
     otherwise RTN row-scale encoding. Supports mixed 1-code / 2-code policies via
     residual_patterns / one_code_patterns and residual_layers / one_code_layers.
     """
-    from .gptq import collect_hessians, make_lattice_embedding_module, make_lattice_module_from_linear
+    from .gptq import collect_hessians, make_lattice_embedding_module, make_lattice_module_from_linear, sequential_layer_gptq
 
     t0 = time.time()
     patterns = cfg.get("patterns")
     if patterns is None:
         patterns = list(_TEXT_LINEAR_PATTERNS)
+        if cfg.get("include_visual", False):
+            patterns += [r"attn\.(qkv|proj)$", r"mlp\.linear_fc[12]$"]
     patterns = _as_list(patterns)
     target_modules = cfg.get("target_modules")
     if target_modules is not None:
@@ -1023,6 +1025,8 @@ def stage_lattice(
     damp_pct = float(cfg.get("damp_pct", 0.05))
     max_calib_tokens = int(cfg.get("max_calib_tokens", 98304))
     micro_batch_tokens = int(cfg.get("micro_batch_tokens", 16384))
+    sequential = bool(cfg.get("sequential", False))
+    refit_scale_h = bool(cfg.get("refit_scale_h", False))
 
     res_pats = [re.compile(p) for p in _as_list(cfg.get("residual_patterns"))]
     one_pats = [re.compile(p) for p in _as_list(cfg.get("one_code_patterns"))]
@@ -1096,44 +1100,53 @@ def stage_lattice(
         )
     share_lm = bool(include_lm_head and include_embed_tokens and share_embed_lm_head and is_tied and lm_name != emb_name)
 
-    # Determine which names need Hessians
-    need_gptq = (method == "gptq")
-    h_names = [n for n, _ in filtered if method == "gptq"]
-    if include_lm_head and not share_lm and lm_head_method == "gptq" and "lm_head" not in h_names:
-        # lm_name is usually 'lm_head'
-        h_names.append(lm_name)
-    h_cpu: Dict[str, torch.Tensor] = {}
-    tok_counts: Dict[str, int] = {}
-    if need_gptq and h_names and len(batches) > 0:
-        th = time.time()
-        h_cpu, tok_counts = collect_hessians(
-            model, batches, h_names, max_tokens=max_calib_tokens, micro_batch_tokens=micro_batch_tokens,
-        )
-        print(f"[stage_lattice] collected Hessians for {len(h_names)} modules in {time.time()-th:.1f}s", flush=True)
-
+    # Encode helper shared by sequential and parallel-Hessian paths
     reports = []
-    for name, lin in filtered:
-        r_def = visual_residual if ("visual" in name or "vision" in name) else base_residual
-        r = decide_residual(name, r_def)
-        tok_c = tok_counts.get(name, 0)
-        H_use = None
-        used_method = "rtn"
-        if method == "gptq" and name in h_cpu and tok_c >= max(1024, lin.in_features // 2):
-            H_use = h_cpu[name]
-            used_method = "gptq"
+    def encode_and_set_linear(name: str, lin: nn.Linear, H_use: Optional[torch.Tensor]):
+        used_method = "gptq" if H_use is not None else "rtn"
+        r = decide_residual(name, base_residual if "visual" not in name else visual_residual)
         mod, info = make_lattice_module_from_linear(
             lin, H_use, residual=r, target_norm2=target_norm2, scale2_div=scale2_div,
-            damp_pct=damp_pct, method=used_method,
+            damp_pct=damp_pct, method=used_method, refit_scale_h=refit_scale_h,
         )
         mod.train(lin.training)
         set_module_by_name(model, name, mod)
         reports.append({
             "name": name, "skipped": False, "method_used": used_method,
-            "residual": bool(mod.residual), "calib_tokens": tok_c,
+            "residual": bool(mod.residual),
             "rel_frob_error": info["rel_frob_error"],
             "old_numel": int(lin.in_features * lin.out_features),
             "stored_bytes": int(mod.storage_stats()["stored_bytes"]),
         })
+
+    if sequential and method == "gptq" and len(batches) > 0 and filtered:
+        fmap = dict(filtered)
+        def seq_cb(name: str, H_cpu_l: Optional[torch.Tensor], tok_c: int):
+            encode_and_set_linear(name, fmap[name], H_cpu_l if method == "gptq" else None)
+        seq_info = sequential_layer_gptq(
+            model, batches, [n for n, _ in filtered], seq_cb,
+            max_calib_tokens=max_calib_tokens, micro_batch_tokens=micro_batch_tokens,
+        )
+        print(f"[stage_lattice] sequential GPTQ finished in {seq_info['sequential_elapsed_s']:.1f}s", flush=True)
+        # Reports for sequential path built in order of callback completion; sort by name below
+        reports.sort(key=lambda r: r["name"])
+    else:
+        h_names = [n for n, _ in filtered if method == "gptq"]
+        h_cpu: Dict[str, torch.Tensor] = {}
+        tok_counts: Dict[str, int] = {}
+        if method == "gptq" and h_names and len(batches) > 0:
+            th = time.time()
+            h_cpu, tok_counts = collect_hessians(
+                model, batches, h_names, max_tokens=max_calib_tokens, micro_batch_tokens=micro_batch_tokens,
+            )
+            print(f"[stage_lattice] collected Hessians for {len(h_names)} modules in {time.time()-th:.1f}s", flush=True)
+        for name, lin in filtered:
+            tok_c = tok_counts.get(name, 0)
+            H_use = None
+            if method == "gptq" and name in h_cpu and tok_c >= max(1024, lin.in_features // 2):
+                H_use = h_cpu[name]
+            encode_and_set_linear(name, lin, H_use)
+        del h_cpu
 
     # Embedding + lm_head (only after linear GPTQ is done so original weights were used)
     embed_done = False
@@ -1169,12 +1182,16 @@ def stage_lattice(
             })
         else:
             lres = bool(lm_head_residual_cfg) if lm_head_residual_cfg is not None else base_residual
-            tok_c = tok_counts.get(lm_name, 0)
-            use_h = lm_name in h_cpu and tok_c >= max(1024, lm_mod.in_features // 2) and lm_head_method == "gptq"
+            H_lm_use = None
+            if lm_head_method == "gptq" and len(batches) > 0:
+                h_lm, t_lm = collect_hessians(model, batches, [lm_name], max_tokens=32768, micro_batch_tokens=micro_batch_tokens)
+                if t_lm.get(lm_name, 0) >= max(1024, lm_mod.in_features // 2):
+                    H_lm_use = h_lm.get(lm_name)
+            use_h = H_lm_use is not None
             lmod, info_l = make_lattice_module_from_linear(
-                lm_mod, h_cpu.get(lm_name) if use_h else None, residual=lres,
+                lm_mod, H_lm_use, residual=lres,
                 target_norm2=target_norm2, scale2_div=scale2_div, damp_pct=damp_pct,
-                method="gptq" if use_h else "rtn",
+                method="gptq" if use_h else "rtn", refit_scale_h=refit_scale_h,
             )
             set_module_by_name(model, lm_name, lmod)
             reports.append({
@@ -1185,6 +1202,10 @@ def stage_lattice(
             })
 
     done = [m for m in reports if not m.get("skipped")]
+    for mod in model.modules():
+        if hasattr(mod, "invalidate_cache"):
+            mod.invalidate_cache()
+    torch.cuda.empty_cache()
     n_gptq = sum(1 for m in done if m["method_used"] == "gptq")
     n_rtn = sum(1 for m in done if m["method_used"].startswith("rtn"))
     old_b = sum(int(2 * m["old_numel"]) for m in done if "old_numel" in m)

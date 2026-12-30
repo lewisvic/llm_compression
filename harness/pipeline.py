@@ -127,7 +127,17 @@ def _parse_value(v: str) -> Any:
 
 
 def parse_stage_spec(spec: str) -> List[Dict[str, Any]]:
-    """Parse 'name:k=v,k=v;name2:...' into stage specs."""
+    """Parse 'name:k=v,k=v;name2:...' or a JSON array of {stage, cfg} objects into stage specs."""
+    s = spec.strip()
+    if s.startswith("["):
+        arr = json.loads(s)
+        out_j: List[Dict[str, Any]] = []
+        for item in arr:
+            if not isinstance(item, dict) or "stage" not in item:
+                raise ValueError(f"JSON stage item must be an object with 'stage': {item!r}")
+            cfg = item.get("cfg", item.get("config", {}))
+            out_j.append({"stage": str(item["stage"]), "cfg": dict(cfg or {})})
+        return out_j
     out = []
     for entry in spec.split(";"):
         entry = entry.strip()

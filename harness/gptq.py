@@ -221,6 +221,7 @@ def make_lattice_module_from_linear(
     damp_pct: float = 0.05,
     method: str = "gptq",
     weight_dtype: Optional[torch.dtype] = None,
+    refit_scale_h: bool = False,
 ) -> Tuple[iv.LatticeLinear, Dict[str, float]]:
     """Encode an nn.Linear into LatticeLinear via GPTQ or RTN lattice encoding."""
     dev = linear.weight.device
@@ -237,7 +238,7 @@ def make_lattice_module_from_linear(
         C = compute_cholesky_hinv(H_cpu, dev, damp_pct=damp_pct)
         c1, s1, c2, s2 = encode_gptq_lattice_groups(
             W, C, target_norm2=target_norm2, residual=residual,
-            scale2_div=scale2_div, weight_dtype=w_dtype,
+            scale2_div=scale2_div, weight_dtype=w_dtype, refit_scale_h=refit_scale_h,
         )
         del C
     else:
@@ -258,6 +259,7 @@ def make_lattice_module_from_linear(
     lm.invalidate_cache()
     dq = lm.dense_weight().float()
     rel = ((dq - W).norm() / W.norm().clamp_min(1e-12)).item()
+    lm.invalidate_cache()
     del W, dq, c1, s1, c2, s2
     return lm, {"rel_frob_error": float(rel)}
 
@@ -268,51 +270,284 @@ def make_lattice_embedding_module(
     residual: bool = True,
     target_norm2: float = 210.0,
     scale2_div: float = 8.0,
-    row_chunk: int = 32768,
+    row_chunk: int = 4096,
+    vec_chunk: int = 262144,
 ) -> Tuple[iv.LatticeEmbedding, Dict[str, float]]:
-    """Encode an nn.Embedding into LatticeEmbedding via chunked RTN lattice encoding."""
+    """Encode an nn.Embedding into LatticeEmbedding via chunked RTN lattice encoding.
+
+    Uses memory-bounded static-shape _nib_core batches so temporary tensors stay small
+    even for large vocabularies (V~248k, D=2560 -> 39.7M lattice vectors).
+    """
+    from .lattice import _nib_core, get_lattice_table, lattice_rank, lattice_unrank, G_DIM
+
     dev = emb.weight.device
     V, D = emb.weight.shape
     le = iv.LatticeEmbedding(
         V, D, group_size=16, residual=residual, scale2_div=scale2_div,
         weight_dtype=emb.weight.dtype, padding_idx=emb.padding_idx, device=dev,
     )
-    table_rank_dev = dev
-    from .lattice import lattice_rank, get_lattice_table
     table, _ = get_lattice_table(dev)
+    ng = D // G_DIM
     err_num = 0.0
     w_num = 0.0
-    # Chunk rows to avoid holding full float32 table of embedding on GPU (635M*4 = 2.5GB is fine, still chunk)
-    rc = 16384
-    for r0 in range(0, V, rc):
-        r1 = min(V, r0 + rc)
-        Wsub = emb.weight[r0:r1].detach().float()
-        # Row-wise RTN scale + optional residual on this row slice (vectorized, no global loop)
-        from .lattice import nearest_in_ball, G_DIM
-        ng = D // G_DIM
-        Wg = Wsub.reshape(r1 - r0, ng, G_DIM)
-        s = (Wg.pow(2).sum(dim=2).mean(dim=1).clamp_min(1e-20) / float(target_norm2)).sqrt().clamp_min(1e-20)
+
+    def encode_rows(Wsub: torch.Tensor):
+        # Wsub: (rows, D) float32 on dev -> c1 (rows, ng), s1 fp16 (rows,), optional c2
+        rsub = Wsub.shape[0]
+        Wg = Wsub.reshape(rsub * ng, G_DIM)
+        s = (Wg.pow(2).sum(dim=1).clamp_min(1e-20) / float(target_norm2)).sqrt().clamp_min(1e-20)
+        # Fit one scale per ROW across its ng groups via alternating LS (3 iterations)
+        s_row = (Wg.reshape(rsub, ng, G_DIM).pow(2).sum(dim=2).mean(dim=1).clamp_min(1e-20) / float(target_norm2)).sqrt().clamp_min(1e-20)
         for _ in range(3):
-            t = (Wg / s.view(r1 - r0, 1, 1)).reshape(-1, G_DIM)
-            z = nearest_in_ball(t)
-            zf = z.reshape(r1 - r0, -1).float()
-            wf = Wsub.reshape(r1 - r0, -1)
-            s = ((wf * zf).sum(dim=1) / zf.pow(2).sum(dim=1).clamp_min(1e-12)).clamp_min(1e-20)
-        t = (Wg / s.view(r1 - r0, 1, 1)).reshape(-1, G_DIM)
-        z1 = nearest_in_ball(t)
-        s1 = s.to(torch.float16).float()
-        codes1 = lattice_rank(z1, table).reshape(r1 - r0, ng)
-        le.codes[r0:r1].copy_(codes1)
-        le.scales[r0:r1].copy_(s.to(torch.float16))
-        wdq = z1.reshape(r1 - r0, -1).float() * s1.view(r1 - r0, 1)
-        if residual:
-            s2 = s1 / float(scale2_div)
-            t2 = (Wsub - wdq) / s2.view(r1 - r0, 1).clamp_min(1e-20)
-            z2 = nearest_in_ball(t2.reshape(-1, G_DIM))
-            codes2 = lattice_rank(z2, table).reshape(r1 - r0, ng)
-            le.codes2[r0:r1].copy_(codes2)
-            wdq = wdq + z2.reshape(r1 - r0, -1).float() * s2.view(r1 - r0, 1)
-        err_num += (wdq - Wsub).pow(2).sum().item()
-        w_num += Wsub.pow(2).sum().item()
-    le.invalidate_cache()
-    return le, {"rel_frob_error": float(math.sqrt(err_num / max(1e-20, w_num)))}
+            t = (Wg.reshape(rsub, ng, G_DIM) / s_row.view(rsub, 1, 1)).reshape(rsub * ng, G_DIM)
+            zs = []
+            for v0 in range(0, rsub * ng, vec_chunk):
+                v1 = min(rsub * ng, v0 + vec_chunk)
+                zs.append(_nib_core(t[v0:v1]))
+            z = torch.cat(zs, dim=0).reshape(rsub, ng, G_DIM).float()
+            s_row = ((Wg.reshape(rsub, ng, G_DIM) * z).sum(dim=(1, 2)) / z.pow(2).sum(dim=(1, 2)).clamp_min(1e-12)).clamp_min(1e-20)
+        s1_fp16 = s_row.to(torch.float16)
+        # Final codes at fp16-rounded s1 (so decode reproduces exactly what module computes)
+        s1 = s1_fp16.float()
+        c1_list, c2_list = [], []
+        for v0 in range(0, rsub * ng, vec_chunk):
+            v1 = min(rsub * ng, v0 + vec_chunk)
+            t = (Wg[v0:v1] / s1.repeat_interleave(ng)[v0:v1].view(-1, 1))
+            z1 = _nib_core(t)
+            c1_list.append(lattice_rank(z1, table))
+            if residual:
+                s2_tok = s1 / float(scale2_div)
+                t2 = (Wg[v0:v1] - s1.repeat_interleave(ng)[v0:v1].view(-1, 1) * z1.float()) / s2_tok.repeat_interleave(ng)[v0:v1].view(-1, 1)
+                z2 = _nib_core(t2)
+                c2_list.append(lattice_rank(z2, table))
+        c1 = torch.cat(c1_list, dim=0).reshape(rsub, ng)
+        c2 = torch.cat(c2_list, dim=0).reshape(rsub, ng) if residual else None
+        return c1, s1_fp16, c2
+
+    for r0 in range(0, V, row_chunk):
+        r1 = min(V, r0 + row_chunk)
+        Wsub = emb.weight[r0:r1].detach().float()
+        c1, s1, c2 = encode_rows(Wsub)
+        le.codes[r0:r1].copy_(c1)
+        le.scales[r0:r1].copy_(s1)
+        if residual and c2 is not None:
+            le.codes2[r0:r1].copy_(c2)
+        # Accumulate exact squared reconstruction error on this slice
+        s1f = s1.float().view(r1 - r0, 1, 1)
+        z1 = lattice_unrank(c1.reshape(-1), table).reshape(r1 - r0, ng, G_DIM).float()
+        w_hat = z1 * s1f
+        if residual and c2 is not None:
+            z2 = lattice_unrank(c2.reshape(-1), table).reshape(r1 - r0, ng, G_DIM).float()
+            w_hat = w_hat + z2 * (s1f / float(scale2_div))
+        w_hat = w_hat.reshape(r1 - r0, D)
+        err_num += float((Wsub - w_hat).pow(2).sum().item())
+        w_num += float(Wsub.pow(2).sum().item())
+        del Wsub, w_hat
+
+    return le, {"rel_frob_error": float((err_num / max(1e-30, w_num)) ** 0.5)}
+
+
+import torch  # ensure torch namespace available for module-level imports above
+
+
+import inspect
+
+
+def _slice_kwarg(k: str, v: Any, bs: int, s: int, e: int, dev) -> Any:
+    if isinstance(v, torch.Tensor):
+        t = v if v.device.type == "cuda" else v.to(dev)
+        if t.dim() >= 1 and t.shape[0] == bs:
+            return t[s:e].to(dev)
+        return t.to(dev)
+    return v
+
+
+@torch.no_grad()
+def sequential_layer_gptq(
+    model: nn.Module,
+    batches: Sequence[torch.Tensor],
+    target_names: Sequence[str],
+    quantize_cb,
+    max_calib_tokens: int = 98304,
+    micro_batch_tokens: int = 16384,
+) -> Dict[str, Any]:
+    """Sequential layer-wise GPTQ Hessian collection + quantization.
+
+    For each decoder layer l in order:
+      1. Accumulate H on GPU from CURRENT (already quantized previous layers) inputs on unquantized layer l linears.
+      2. Call quantize_cb(name, H_cpu, tok_count) to replace target linears in layer l.
+      3. Propagate current layer inputs through the NOW-QUANTIZED layer l to form inputs for layer l+1.
+    Exact forward kwargs are captured from an initial base-model pass so masks/positions match baseline.
+    Non-decoder-layer targets are quantized up-front via global Hessians.
+    """
+    from .model_utils import find_decoder_layers
+
+    dev = next(model.parameters()).device
+    seqs = torch.cat([b for b in batches if b.numel() > 0], dim=0).to(dev)
+    t_len = seqs.shape[1]
+    n_rows = min(seqs.shape[0], max(1, max_calib_tokens // max(1, t_len)))
+    seqs = seqs[:n_rows]
+    micro_seqs = max(1, micro_batch_tokens // max(1, t_len))
+    mb_ranges = [(s, min(n_rows, s + micro_seqs)) for s in range(0, n_rows, micro_seqs)]
+
+    target_set = set(dict.fromkeys(target_names))
+    dec_layers = find_decoder_layers(model)
+    layer_spans: Dict[int, List[str]] = {}
+    outside_names: List[str] = []
+    for n in sorted(target_set):
+        owner = None
+        for l_idx, lname, lmod in dec_layers:
+            if n.startswith(lname + "."):
+                owner = l_idx
+                break
+        if owner is None:
+            outside_names.append(n)
+        else:
+            layer_spans.setdefault(owner, []).append(n)
+    for l_idx in layer_spans:
+        layer_spans[l_idx].sort()
+
+    reports_extra: Dict[str, Any] = {}
+
+    if outside_names:
+        h_out, tok_out = collect_hessians(
+            model, [seqs[s:e] for s, e in mb_ranges],
+            outside_names, max_tokens=max_calib_tokens, micro_batch_tokens=micro_batch_tokens,
+        )
+        for n in outside_names:
+            tc = tok_out.get(n, 0)
+            H_cpu = h_out.get(n) if tc >= max(1024, model.get_submodule(n).in_features // 2) else None
+            quantize_cb(n, H_cpu, tc)
+        del h_out
+        torch.cuda.empty_cache()
+
+    if not layer_spans or not dec_layers:
+        return reports_extra
+
+    captured_h0: List[torch.Tensor] = []
+    captured_kw: Dict[int, List[Dict[str, Any]]] = {l_idx: [] for l_idx, _, _ in dec_layers}
+    handles = []
+
+    def make_pre_hook(l_idx: int, is_first: bool):
+        def _detach_to_cpu(v):
+            if isinstance(v, torch.Tensor):
+                return v.detach().to("cpu", copy=True)
+            if isinstance(v, (tuple, list)):
+                t = [_detach_to_cpu(x) for x in v]
+                return tuple(t) if isinstance(v, tuple) else t
+            return v
+
+        def hook(mod, args, kwargs):
+            kw_store = {}
+            for k, v in kwargs.items():
+                if k in ("past_key_values", "past_key_value", "use_cache", "cache"):
+                    continue
+                if k == "cache_position":
+                    continue
+                kw_store[k] = _detach_to_cpu(v)
+            captured_kw[l_idx].append(kw_store)
+            if is_first:
+                captured_h0.append(args[0].detach().to("cpu", copy=True))
+        return hook
+
+    first_idx = dec_layers[0][0]
+    for l_idx, lname, lmod in dec_layers:
+        handles.append(lmod.register_forward_pre_hook(make_pre_hook(l_idx, l_idx == first_idx), with_kwargs=True))
+    base_mod = getattr(model, "model", model)
+    try:
+        for s in range(0, n_rows, micro_seqs):
+            chunk = seqs[s:s + micro_seqs]
+            _ = base_mod(input_ids=chunk, attention_mask=torch.ones_like(chunk), use_cache=False)
+            del _
+    finally:
+        for h in handles:
+            h.remove()
+
+    assert len(captured_h0) == len(mb_ranges), f"captured h0 count {len(captured_h0)} != {len(mb_ranges)}"
+    kw_gpu: Dict[int, List[Dict[str, Any]]] = {}
+    for l_idx, lname, lmod in dec_layers:
+        assert len(captured_kw[l_idx]) == len(mb_ranges), f"layer {l_idx} kw count mismatch"
+        klist = []
+        def _to_dev(v):
+            if isinstance(v, torch.Tensor):
+                return v.to(dev)
+            if isinstance(v, (tuple, list)):
+                t = [_to_dev(x) for x in v]
+                return tuple(t) if isinstance(v, tuple) else t
+            return v
+
+        for mb_i in range(len(mb_ranges)):
+            out_kw = {}
+            for k, v in captured_kw[l_idx][mb_i].items():
+                out_kw[k] = _to_dev(v)
+            klist.append(out_kw)
+        kw_gpu[l_idx] = klist
+    del captured_kw
+    torch.cuda.empty_cache()
+
+    h_curr: List[torch.Tensor] = captured_h0
+    del captured_h0
+
+    t_seq0 = time.time()
+    layer_report = {}
+    for l_idx, lname, lmod in dec_layers:
+        names_l = layer_spans.get(l_idx, [])
+        H_gpu = {n: torch.zeros((model.get_submodule(n).in_features, model.get_submodule(n).in_features),
+                               dtype=torch.float32, device=dev) for n in names_l}
+        tok_cnt = {n: 0 for n in names_l}
+        h_handles = []
+
+        def make_lin_hook(name: str):
+            def hook(mod, args):
+                x = args[0]
+                if x is None or x.numel() == 0:
+                    return
+                xf = x.detach().reshape(-1, x.shape[-1]).to(dtype=torch.float32)
+                if xf.shape[0] > micro_batch_tokens:
+                    xf = xf[:: max(1, xf.shape[0] // micro_batch_tokens)]
+                torch.addmm(H_gpu[name], xf.T, xf, beta=1.0, alpha=1.0, out=H_gpu[name])
+                tok_cnt[name] += int(xf.shape[0])
+            return hook
+
+        for n in names_l:
+            h_handles.append(model.get_submodule(n).register_forward_pre_hook(make_lin_hook(n)))
+        try:
+            for mb_i in range(len(mb_ranges)):
+                h_mb = h_curr[mb_i].to(dev)
+                _ = lmod(h_mb, **kw_gpu[l_idx][mb_i])
+                del _, h_mb
+        finally:
+            for h in h_handles:
+                h.remove()
+
+        for n in names_l:
+            tc = tok_cnt[n]
+            H_cpu = H_gpu[n].cpu() if tc >= max(1024, model.get_submodule(n).in_features // 2) else None
+            quantize_cb(n, H_cpu, tc)
+        del H_gpu
+        torch.cuda.empty_cache()
+
+        next_h = []
+        for mb_i in range(len(mb_ranges)):
+            h_mb = h_curr[mb_i].to(dev)
+            out = lmod(h_mb, **kw_gpu[l_idx][mb_i])
+            if isinstance(out, tuple):
+                out_t = out[0]
+            elif hasattr(out, "last_hidden_state"):
+                out_t = out.last_hidden_state
+            else:
+                out_t = out
+            next_h.append(out_t.detach().to("cpu"))
+            del out, h_mb
+        # Free decoded dense caches of this layer's quantized linears (never needed again downstream)
+        for n in names_l:
+            mm = model.get_submodule(n)
+            if hasattr(mm, "invalidate_cache"):
+                mm.invalidate_cache()
+        h_curr = next_h
+        torch.cuda.empty_cache()
+        layer_report[l_idx] = {"n_target_linears": len(names_l), "min_tokens": min(tok_cnt.values()) if tok_cnt else 0}
+        if (l_idx + 1) % 4 == 0 or l_idx == dec_layers[-1][0]:
+            print(f"[sequential_layer_gptq] {l_idx + 1}/{len(dec_layers)} layers done elapsed={time.time()-t_seq0:.1f}s", flush=True)
+
+    return {"layers": layer_report, "sequential_elapsed_s": time.time() - t_seq0}

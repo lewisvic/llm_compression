@@ -392,41 +392,48 @@ def encode_gptq_lattice(
     return codes1_all, s1_fp16_all, codes2_all, None
 
 
+
+
 @torch.no_grad()
 def compute_cholesky_hinv(H_cpu: torch.Tensor, device: torch.device, damp_pct: float = 0.05,
-                          damp_max_tries: int = 7) -> torch.Tensor:
-    """Given CPU float32 Hessian H = X^T X, return upper Cholesky C of (H + damp I)^{-1} on GPU.
+                          damp_max_tries: int = 6) -> torch.Tensor:
+    """Given CPU float32 Hessian H = X^T X, return upper Cholesky C of (H + damp I)^{-1} on GPU (float32).
 
-    Uses float64 factorization for numerical robustness (well-conditioned thanks to damping),
-    then casts C to float32.
+    Uses fast float32 factorization first (damped H is strongly PD); falls back to float64 and
+    then heavier damping only if float32 Cholesky fails or returns non-finite values.
     """
     H = H_cpu.to(device=device, dtype=torch.float32)
     H = 0.5 * (H + H.transpose(0, 1))
     mean_diag = H.diag().mean().clamp_min(1e-12).item()
     damp = float(damp_pct) * mean_diag
-    for attempt in range(damp_max_tries):
+    for _ in range(damp_max_tries):
         Hd = H.clone()
         Hd.diagonal().add_(damp)
         try:
-            # Use float64 for stable Cholesky + inverse (in_f <= 9216; ~1-3s worst case on 3090)
-            L64 = torch.linalg.cholesky(Hd.double())
-            Hinv64 = torch.cholesky_inverse(L64)
-            Hinv64 = 0.5 * (Hinv64 + Hinv64.T)
-            C64 = torch.linalg.cholesky(Hinv64, upper=True)
-            return C64.float().contiguous()
-        except Exception:
-            damp *= 4.0
-    # Final fallback in float32 with heavy damping
-    Hdiag = H.diag().mean()
-    for extra in (0.5, 2.0, 10.0):
-        Hd = H + (damp * extra + float(Hdiag) * 0.1) * torch.eye(H.shape[0], device=device)
-        try:
             L = torch.linalg.cholesky(Hd)
             Hinv = torch.cholesky_inverse(L)
-            return torch.linalg.cholesky(0.5 * (Hinv + Hinv.T), upper=True).contiguous()
+            Hinv = 0.5 * (Hinv + Hinv.T)
+            C = torch.linalg.cholesky(Hinv, upper=True)
+            if bool(torch.isfinite(C).all().item()):
+                return C.contiguous()
         except Exception:
-            continue
-    raise RuntimeError("Failed Cholesky factorization of Hessian inverse even with damping")
+            pass
+        damp *= 4.0
+    # Float64 fallback for exceptionally ill-conditioned cases
+    damp64 = float(damp_pct) * mean_diag
+    for _ in range(damp_max_tries):
+        Hd = H.double()
+        Hd.diagonal().add_(damp64)
+        try:
+            L64 = torch.linalg.cholesky(Hd)
+            Hinv64 = torch.cholesky_inverse(L64)
+            C64 = torch.linalg.cholesky(0.5 * (Hinv64 + Hinv64.T), upper=True)
+            return C64.float().contiguous()
+        except Exception:
+            damp64 *= 4.0
+    raise RuntimeError("compute_cholesky_hinv failed after float32 and float64 retries")
+
+
 
 
 def _nib_core(t: torch.Tensor, iters: int = 16) -> torch.Tensor:
@@ -513,6 +520,7 @@ def _rank_core(z: torch.Tensor, table: torch.Tensor) -> torch.Tensor:
     return out
 
 
+
 _FAST_OPS_CACHE: Dict[str, Any] = {}
 
 
@@ -520,17 +528,23 @@ def _get_fast_ops(device: torch.device):
     key = str(device)
     if key not in _FAST_OPS_CACHE:
         import torch._dynamo
-        torch._dynamo.config.cache_size_limit = max(64, int(torch._dynamo.config.cache_size_limit))
+        torch._dynamo.config.cache_size_limit = max(128, int(torch._dynamo.config.cache_size_limit))
         table, _ = get_lattice_table(device)
-        ops = {}
+        ops = {"table": table}
         try:
             ops["nib"] = torch.compile(_nib_core, fullgraph=True, dynamic=False)
             ops["rank"] = torch.compile(_rank_core, fullgraph=True, dynamic=False)
-        except Exception:
+            # Warm common row counts once (Inductor disk cache persists across processes).
+            # Inductor disk cache is shared across processes on this machine.
+            for r in (1024, 2560, 3072, 4096, 8192, 9216, 262144):
+                _x = torch.randn(r, G_DIM, device=device)
+                _z = ops["nib"](_x).clone()
+                _c = ops["rank"](_z, table).clone()
+            torch.cuda.synchronize(device)
+        except Exception as e:
+            print(f"[lattice] static compile fallback to eager: {e!r}", flush=True)
             ops["nib"] = _nib_core
             ops["rank"] = _rank_core
-        ops["table"] = table
-        ops["compiled"] = True
         _FAST_OPS_CACHE[key] = ops
     return _FAST_OPS_CACHE[key]
 
@@ -545,94 +559,138 @@ def encode_gptq_lattice_groups(
     weight_dtype: torch.dtype = torch.bfloat16,
     row_chunk: int = 16384,
     superblock: int = 128,
+    refit_scale_h: bool = False,
 ) -> Tuple[torch.Tensor, torch.Tensor, Optional[torch.Tensor], Optional[torch.Tensor]]:
     """Block-lazy exact GPTQ where each 16-group is quantized jointly in Z^16 ball.
 
     Given compensated group weights wg (rows, 16):
-      z1 = nearest_in_ball(wg / s1); q = s1 * z1  (and optional residual z2 at s1/scale2_div).
-    Error d = wg - q is mapped via C_sub^{-1} to exact sequential GPTQ residuals so that
-    propagation W[:, next:] -= Err_blk @ C[i1:i2, next:] matches sequential GPTQ exactly.
+      z1 = nearest_in_ball(wg / s1); q1 = s1 * z1
+      if residual: z2 = nearest_in_ball((wg - q1)/(s1/scale2_div)), q = q1 + s2*z2.
+    Error d = wg - q is mapped via C_sub^{-1} to exact sequential GPTQ residuals so
+    cross-group update inside a superblock and block update across superblocks match
+    sequential per-column GPTQ exactly given identical Q.
     """
     assert superblock % G_DIM == 0
     out_f, in_f = W.shape
     assert in_f % G_DIM == 0 and C.shape == (in_f, in_f)
     dev = W.device
     n_groups = in_f // G_DIM
-    table, _ = get_lattice_table(dev)
 
-    # Fit initial row scale s1 on rounded vectors with LS refinement (fixed during GPTQ).
-    s_row = (W.reshape(out_f, n_groups, G_DIM).pow(2).sum(dim=2).mean(dim=1).clamp_min(1e-20) / float(target_norm2)).sqrt().clamp_min(1e-20)
-    rows_per_chunk_ls = max(1, min(row_chunk, 65536 // max(1, n_groups)))
-    for rr0 in range(0, out_f, rows_per_chunk_ls):
-        rr1 = min(out_f, rr0 + rows_per_chunk_ls)
-        sub = W[rr0:rr1].reshape(rr1 - rr0, n_groups, G_DIM)
-        sr = s_row[rr0:rr1].clone()
-        for _ in range(3):
-            z_s = nearest_in_ball((sub / sr.view(rr1 - rr0, 1, 1)).reshape(-1, G_DIM))
-            zg = z_s.float().reshape(rr1 - rr0, n_groups, G_DIM)
+    ops = _get_fast_ops(dev)
+    fn_nib = ops["nib"]
+    fn_rank = ops["rank"]
+    table = ops["table"]
+
+    # Fit initial row scale s1 with compiled _nib_core on bounded flat vector chunks
+    W3 = W.reshape(out_f, n_groups, G_DIM)
+    s_row = (W3.pow(2).sum(dim=2).mean(dim=1).clamp_min(1e-20) / float(target_norm2)).sqrt().clamp_min(1e-20)
+    s_fp = s_row.float()
+    # Fixed LS tile shape -> compiles _nib_core at batch 262144 only once for the entire run.
+    # Choose rc_ls so rc_ls * n_groups is a multiple of 262144 or use a fixed zero-padded 262144 block.
+    LS_B = 262144
+    for rr0 in range(0, out_f, max(1, LS_B // n_groups)):
+        rc_ls = max(1, LS_B // n_groups)
+        rr1 = min(out_f, rr0 + rc_ls)
+        rc = rr1 - rr0
+        sub = W3[rr0:rr1]
+        sr = s_fp[rr0:rr1].clone()
+        flat = (sub / sr.view(rc, 1, 1)).reshape(-1, G_DIM)
+        zparts = []
+        for v0 in range(0, flat.shape[0], LS_B):
+            chunk_t = flat[v0:v0 + LS_B]
+            n_pad = LS_B - chunk_t.shape[0]
+            if n_pad > 0:
+                chunk_t = torch.cat([chunk_t, torch.zeros(n_pad, G_DIM, device=dev, dtype=chunk_t.dtype)], dim=0)
+            zparts.append(fn_nib(chunk_t)[:LS_B - n_pad].clone().float())
+        zg = torch.cat(zparts, dim=0).reshape(rc, n_groups, G_DIM)
+        # Keep LS iterations inside same loop (3 iterations refit on zg)
+        for _ in range(2):
             sr = ((sub * zg).sum(dim=(1, 2)) / zg.pow(2).sum(dim=(1, 2)).clamp_min(1e-12)).clamp_min(1e-20)
-        s_row[rr0:rr1] = sr
-    s1_fp16_all = s_row.to(torch.float16)
+            flat = (sub / sr.view(rc, 1, 1)).reshape(-1, G_DIM)
+            zparts = []
+            for v0 in range(0, flat.shape[0], LS_B):
+                chunk_t = flat[v0:v0 + LS_B]
+                n_pad = LS_B - chunk_t.shape[0]
+                if n_pad > 0:
+                    chunk_t = torch.cat([chunk_t, torch.zeros(n_pad, G_DIM, device=dev, dtype=chunk_t.dtype)], dim=0)
+                zparts.append(fn_nib(chunk_t)[:LS_B - n_pad].clone().float())
+            zg = torch.cat(zparts, dim=0).reshape(rc, n_groups, G_DIM)
+        sr = ((sub * zg).sum(dim=(1, 2)) / zg.pow(2).sum(dim=(1, 2)).clamp_min(1e-12)).clamp_min(1e-20)
+        s_fp[rr0:rr1] = sr
+        del sub, sr, zg, flat, zparts
+    s1_fp16_all = s_fp.to(torch.float16)
 
     codes1_all = torch.empty(out_f, n_groups, dtype=torch.int64, device=dev)
     codes2_all = torch.empty(out_f, n_groups, dtype=torch.int64, device=dev) if residual else None
 
-    ops = _get_fast_ops(dev)
-    fn_nib, fn_rank = ops["nib"], ops["rank"]
-    # Precompute inverse of C once: since C is upper triangular, Cinv[c0:c1, c0:c1] == inv(C[c0:c1, c0:c1]).
-    # So Err_loc @ Csub = d  <=>  Err_loc = d @ Cinv_sub (exact block triangular solve in one GEMM).
     Cinv = torch.linalg.inv(C).float()
+    H_mat = (Cinv @ Cinv.T).float() if refit_scale_h else None
+
+    # Pre-slice contiguous C cross-blocks for clean GEMM in loop
+    n_sb = (in_f + superblock - 1) // superblock
+    C_cross_pre = []
+    C_tail_pre = []
+    for sb_i in range(n_sb):
+        i1 = sb_i * superblock
+        i2 = min(in_f, i1 + superblock)
+        lst = []
+        for c0 in range(i1, i2, G_DIM):
+            l0 = c0 - i1
+            lst.append(C[i1:c0, c0:c0 + G_DIM].contiguous() if l0 > 0 else None)
+        C_cross_pre.append(lst)
+        C_tail_pre.append(C[i1:i2, i2:].contiguous() if i2 < in_f else None)
+    Cinv_diag_pre = [Cinv[c0:c0 + G_DIM, c0:c0 + G_DIM].contiguous() for c0 in range(0, in_f, G_DIM)]
 
     for r0 in range(0, out_f, row_chunk):
         r1 = min(out_f, r0 + row_chunk)
         rc = r1 - r0
         Wm = W[r0:r1].clone().float()
         s1 = s1_fp16_all[r0:r1].float()
+        s1_col = s1.view(rc, 1)
+        s2_col = (s1 / float(scale2_div)).view(rc, 1)
+        Z_eff = torch.empty((rc, in_f), dtype=torch.float32, device=dev) if refit_scale_h else None
 
-        for i1 in range(0, in_f, superblock):
+        for sb_i in range(n_sb):
+            i1 = sb_i * superblock
             i2 = min(in_f, i1 + superblock)
             bw = i2 - i1
             Err_blk = torch.zeros(rc, bw, dtype=torch.float32, device=dev)
-            for c0 in range(i1, i2, G_DIM):
+            ng_sb = bw // G_DIM
+            for gl in range(ng_sb):
+                l0 = gl * G_DIM
+                l1 = l0 + G_DIM
+                c0 = i1 + l0
                 c1 = c0 + G_DIM
                 wg = Wm[:, c0:c1]
-                if c0 > i1:
-                    wg = wg - Err_blk[:, :c0 - i1] @ C[i1:c0, c0:c1]
-                t1 = wg / s1.view(rc, 1)
-                try:
-                    z1 = fn_nib(t1)
-                except Exception:
-                    fn_nib_fallback = _nib_core
-                    z1 = fn_nib_fallback(t1)
+                if l0 > 0:
+                    wg = wg - Err_blk[:, :l0] @ C_cross_pre[sb_i][gl]
+                z1 = fn_nib(wg / s1_col).clone()
+                q1 = s1_col * z1.float()
                 if residual:
-                    s2v = (s1 / float(scale2_div)).view(rc, 1)
-                    t2 = (wg - s1.view(rc, 1) * z1.float()) / s2v
-                    try:
-                        z2 = fn_nib(t2)
-                    except Exception:
-                        z2 = _nib_core(t2)
-                    q = (s1.view(rc, 1) * z1.float() + s2v * z2.float()).to(weight_dtype).float()
-                    z2_codes = fn_rank(z2, table)
+                    z2 = fn_nib((wg - q1) / s2_col).clone()
+                    q = (q1 + s2_col * z2.float()).to(weight_dtype).float()
+                    codes2_all[r0:r1, c0 // G_DIM] = fn_rank(z2, table)
+                    if refit_scale_h:
+                        Z_eff[:, c0:c1] = z1.float() + z2.float() * (1.0 / float(scale2_div))
                 else:
-                    q = (s1.view(rc, 1) * z1.float()).to(weight_dtype).float()
-                    z2_codes = None
-
-                c1_local, c2_local = c0 - i1, c1 - i1
-                Wm[:, c0:c1] = q
-                d = wg - q
-                Err_loc = d @ Cinv[c0:c1, c0:c1]
-                Err_blk[:, c1_local:c2_local] = Err_loc
-
+                    q = q1.to(weight_dtype).float()
+                    if refit_scale_h:
+                        Z_eff[:, c0:c1] = z1.float()
+                Wm[:, c0:c1].copy_(q)
+                Err_blk[:, l0:l1].copy_((wg - q) @ Cinv_diag_pre[c0 // G_DIM])
                 codes1_all[r0:r1, c0 // G_DIM] = fn_rank(z1, table)
-                if residual:
-                    codes2_all[r0:r1, c0 // G_DIM] = z2_codes
 
             if i2 < in_f:
-                Wm[:, i2:] -= Err_blk @ C[i1:i2, i2:]
-        # One host sync per row-chunk to verify hard lattice radius invariant.
-        max_n2_1 = 0
-        # codes are already ranked, so verify from z via unrank only if paranoid (cheap: skip full decode,
-        # fn_rank indexes rem clamped so codes are valid iff z in ball). Verify explicitly on decoded:
+                Wm[:, i2:] -= Err_blk @ C_tail_pre[sb_i]
+        if refit_scale_h:
+            WH = W[r0:r1].float() @ H_mat
+            ZH = Z_eff @ H_mat
+            num = (WH * Z_eff).sum(dim=1)
+            den = (ZH * Z_eff).sum(dim=1).clamp_min(1e-12)
+            s_new = (num / den).clamp_min(1e-20)
+            s1_fp16_all[r0:r1] = s_new.to(torch.float16)
+            del WH, ZH, Z_eff
         del Wm, Err_blk
+    del Cinv, H_mat
 
     return codes1_all, s1_fp16_all, codes2_all, None
