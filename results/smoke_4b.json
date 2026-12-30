@@ -1,0 +1,156 @@
+{
+  "metadata": {
+    "model": "models/Qwen3.5-4B",
+    "benchmarks": [
+      "mmlu_pro",
+      "livebench"
+    ],
+    "limit": 2,
+    "data_dir": "/workspace/qwen_compression/data",
+    "seed": 42,
+    "max_new_tokens": 128,
+    "batch_size": 2,
+    "device": "cuda:0",
+    "dtype": "bfloat16",
+    "enable_thinking": false,
+    "greedy_decoding": true,
+    "model_load_time_sec": 7.999201235128567,
+    "generated_tokens_estimate": 320,
+    "generation_time_sec": 9.479340484831482,
+    "tokens_per_sec": 33.75762274939413,
+    "peak_vram_gb": 8.968878746032715,
+    "vram_allocated_gb": 8.557730197906494,
+    "timestamp": "2026-12-30T16:40:43.904850+00:00"
+  },
+  "results": {
+    "mmlu_pro": {
+      "benchmark": "mmlu_pro",
+      "count": 2,
+      "accuracy": 0.5,
+      "by_category": {
+        "biology": {
+          "count": 2,
+          "accuracy": 0.5
+        }
+      },
+      "records": [
+        {
+          "benchmark": "mmlu_pro",
+          "question_id": 2830,
+          "category": "biology",
+          "task": null,
+          "prompt": "<|im_start|>user\nA male bacterium conjugates with a female bacterium. After conjugation, the female becomes a male. Account for this \"sexchange\".\n\nOptions:\nA. The female bacterium becomes a male as a result of nutrient deficiency\nB. The female becomes a male by receiving one copy of the F factor\nC. The female bacterium becomes a male through the process of osmosis\nD. The female bacterium becomes a male through gene mutation\nE. The female bacterium becomes a male after receiving multiple copies of non-F factor genes\nF. The female bacterium becomes a male through binary fission\nG. The female bacterium becomes a male by incorporating a plasmid unrelated to the F factor\nH. The female bacterium becomes a male after exposure to antibiotics\nI. The female bacterium becomes a male due to a viral infection\nJ. The female bacterium becomes a male due to environmental factors\n\nAnswer with the letter of the correct option (A-J).<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n",
+          "response": "In bacterial conjugation, the ability to act as a \"male\" (donor) is determined by the presence of the **F factor** (fertility",
+          "score": 0.0,
+          "correct": false,
+          "parsed": {
+            "parsed_answer": "F",
+            "ground_truth": "B"
+          }
+        },
+        {
+          "benchmark": "mmlu_pro",
+          "question_id": 2910,
+          "category": "biology",
+          "task": null,
+          "prompt": "<|im_start|>user\nHow can radioactive isotopes be used in biological research such as tracing the pathways of compounds synthesized in the living cell?\n\nOptions:\nA. Labeling substance with radioactive isotopes is a powerful method for studying specific metabolic pathways, as well as being applicable to many other areas of biological research.\nB. Radioactive isotopes are used for improving the flavor and texture of food products.\nC. Radioactive isotopes are used to stimulate the immune system in organisms.\nD. Radioactive isotopes are used to increase the oxygen-carrying capacity of blood.\nE. Radioactive isotopes are used to enhance the growth of agricultural crops.\nF. Radioactive isotopes are used as a direct nutrient supplement in animal diets.\nG. Radioactive isotopes are primarily used to create glow-in-the-dark materials for scientific equipment.\nH. Radioactive isotopes are used to provide energy for spacecrafts.\nI. Radioactive isotopes are used to kill cancer cells.\nJ. Radioactive isotopes are used for dating archaeological samples.\n\nAnswer with the letter of the correct option (A-J).<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n",
+          "response": "A",
+          "score": 1.0,
+          "correct": true,
+          "parsed": {
+            "parsed_answer": "A",
+            "ground_truth": "A"
+          }
+        }
+      ],
+      "timing": {
+        "total_time_sec": 3.163221850991249,
+        "generation_time_sec": 3.1192060147877783,
+        "generated_tokens_estimate": 64,
+        "tokens_per_sec": 20.51804199420742
+      }
+    },
+    "livebench": {
+      "benchmark": "livebench",
+      "count": 2,
+      "accuracy": 0.0,
+      "by_category": {
+        "coding": {
+          "count": 2,
+          "accuracy": 0.0
+        }
+      },
+      "records": [
+        {
+          "benchmark": "livebench",
+          "question_id": "3e0ba617402710c701decb2edec4b14fb15a84d74dd02510fd932f3902be1827",
+          "category": "coding",
+          "task": "LCB_generation",
+          "prompt": "<|im_start|>user\n### Instructions: You are an expert Python programmer. You will be given a question (problem specification) and will generate a correct Python program that matches the specification and passes all tests. You will NOT return anything except for the program.\n### Question:\nYou are given a 0-indexed integer array nums of size n, and a 0-indexed integer array pattern of size m consisting of integers -1, 0, and 1.\nA subarray nums[i..j] of size m + 1 is said to match the pattern if the following conditions hold for each element pattern[k]:\n\nnums[i + k + 1] > nums[i + k] if pattern[k] == 1.\nnums[i + k + 1] == nums[i + k] if pattern[k] == 0.\nnums[i + k + 1] < nums[i + k] if pattern[k] == -1.\n\nReturn the count of subarrays in nums that match the pattern.\n \nExample 1:\n\nInput: nums = [1,2,3,4,5,6], pattern = [1,1]\nOutput: 4\nExplanation: The pattern [1,1] indicates that we are looking for strictly increasing subarrays of size 3. In the array nums, the subarrays [1,2,3], [2,3,4], [3,4,5], and [4,5,6] match this pattern.\nHence, there are 4 subarrays in nums that match the pattern.\n\nExample 2:\n\nInput: nums = [1,4,4,1,3,5,5,3], pattern = [1,0,-1]\nOutput: 2\nExplanation: Here, the pattern [1,0,-1] indicates that we are looking for a sequence where the first number is smaller than the second, the second is equal to the third, and the third is greater than the fourth. In the array nums, the subarrays [1,4,4,1], and [3,5,5,3] match this pattern.\nHence, there are 2 subarrays in nums that match the pattern.\n\n \nConstraints:\n\n2 <= n == nums.length <= 100\n1 <= nums[i] <= 10^9\n1 <= m == pattern.length < n\n-1 <= pattern[i] <= 1\n\n### Format: You will use the following starter code to write the solution to the problem and enclose your code within delimiters.\n```python\nclass Solution:\n    def countMatchingSubarrays(self, nums: List[int], pattern: List[int]) -> int:\n        \n```\n\n### Answer: (use the provided format with backticks)<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n",
+          "response": "```python\nclass Solution:\n    def countMatchingSubarrays(self, nums: List[int], pattern: List[int]) -> int:\n        n = len(nums)\n        m = len(pattern)\n        count = 0\n        \n        # Iterate over all possible starting positions i\n        for i in range(n - m):\n            match = True\n            # Check if the subarray starting at i matches the pattern\n            for k in range(m):\n                if pattern[k] == 1:\n                    if nums[i + k + 1] <= nums[i + k]:\n                        match = False\n",
+          "score": 0.0,
+          "correct": false,
+          "parsed": {
+            "parsed_answer": {
+              "extracted_code": "class Solution:\n    def countMatchingSubarrays(self, nums: List[int], pattern: List[int]) -> int:\n        n = len(nums)\n        m = len(pattern)\n        count = 0\n        \n        # Iterate over all possible starting positions i\n        for i in range(n - m):\n            match = True\n            # Check if the subarray starting at i matches the pattern\n            for k in range(m):\n                if pattern[k] == 1:\n                    if nums[i + k + 1] <= nums[i + k]:\n                       ",
+              "passed": 0,
+              "total": 2,
+              "fn_name": "countMatchingSubarrays"
+            },
+            "details": [
+              "^^^^^^^^^\n  File \"<frozen importlib._bootstrap_external>\", line 999, in exec_module\n  File \"<frozen importlib._bootstrap>\", line 488, in _call_with_frames_removed\n  File \"/tmp/lbeval_em5blvga/solution",
+              "^^^^^^^^^\n  File \"<frozen importlib._bootstrap_external>\", line 999, in exec_module\n  File \"<frozen importlib._bootstrap>\", line 488, in _call_with_frames_removed\n  File \"/tmp/lbeval_4nzauzzv/solution"
+            ],
+            "method": "public_test_execution_best_effort"
+          }
+        },
+        {
+          "benchmark": "livebench",
+          "question_id": "63a5960e3858d9b8ca8f734d21ac4828a9d96f67596da0b29f7b3c6b1298aee2",
+          "category": "coding",
+          "task": "LCB_generation",
+          "prompt": "<|im_start|>user\n### Instructions: You are an expert Python programmer. You will be given a question (problem specification) and will generate a correct Python program that matches the specification and passes all tests. You will NOT return anything except for the program.\n### Question:\nYou are given a 0-indexed integer array nums, and an integer k.\nIn one operation, you can remove one occurrence of the smallest element of nums.\nReturn the minimum number of operations needed so that all elements of the array are greater than or equal to k.\n \nExample 1:\n\nInput: nums = [2,11,10,1,3], k = 10\nOutput: 3\nExplanation: After one operation, nums becomes equal to [2, 11, 10, 3].\nAfter two operations, nums becomes equal to [11, 10, 3].\nAfter three operations, nums becomes equal to [11, 10].\nAt this stage, all the elements of nums are greater than or equal to 10 so we can stop.\nIt can be shown that 3 is the minimum number of operations needed so that all elements of the array are greater than or equal to 10.\n\nExample 2:\n\nInput: nums = [1,1,2,4,9], k = 1\nOutput: 0\nExplanation: All elements of the array are greater than or equal to 1 so we do not need to apply any operations on nums.\nExample 3:\n\nInput: nums = [1,1,2,4,9], k = 9\nOutput: 4\nExplanation: only a single element of nums is greater than or equal to 9 so we need to apply the operations 4 times on nums.\n\n \nConstraints:\n\n1 <= nums.length <= 50\n1 <= nums[i] <= 10^9\n1 <= k <= 10^9\nThe input is generated such that there is at least one index i such that nums[i] >= k.\n\n### Format: You will use the following starter code to write the solution to the problem and enclose your code within delimiters.\n```python\nclass Solution:\n    def minOperations(self, nums: List[int], k: int) -> int:\n        \n```\n\n### Answer: (use the provided format with backticks)<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n",
+          "response": "```python\nclass Solution:\n    def minOperations(self, nums: List[int], k: int) -> int:\n        count = 0\n        for num in nums:\n            if num < k:\n                count += 1\n        return count\n```",
+          "score": 0.0,
+          "correct": false,
+          "parsed": {
+            "parsed_answer": {
+              "extracted_code": "class Solution:\n    def minOperations(self, nums: List[int], k: int) -> int:\n        count = 0\n        for num in nums:\n            if num < k:\n                count += 1\n        return count",
+              "passed": 0,
+              "total": 3,
+              "fn_name": "minOperations"
+            },
+            "details": [
+              "           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"<frozen importlib._bootstrap_external>\", line 999, in exec_module\n  File \"<frozen importlib._bootstrap>\", line 488, in _call_with_frames_removed\n  File ",
+              "           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"<frozen importlib._bootstrap_external>\", line 999, in exec_module\n  File \"<frozen importlib._bootstrap>\", line 488, in _call_with_frames_removed\n  File ",
+              "           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"<frozen importlib._bootstrap_external>\", line 999, in exec_module\n  File \"<frozen importlib._bootstrap>\", line 488, in _call_with_frames_removed\n  File "
+            ],
+            "method": "public_test_execution_best_effort"
+          }
+        }
+      ],
+      "by_task": {
+        "coding/LCB_generation": {
+          "count": 2,
+          "accuracy": 0.0
+        }
+      },
+      "timing": {
+        "total_time_sec": 7.224720222875476,
+        "generation_time_sec": 6.360134470043704,
+        "generated_tokens_estimate": 256,
+        "tokens_per_sec": 40.250721302475995
+      }
+    }
+  },
+  "overall": {
+    "mmlu_pro": {
+      "count": 2,
+      "accuracy": 0.5
+    },
+    "livebench": {
+      "count": 2,
+      "accuracy": 0.0
+    }
+  }
+}

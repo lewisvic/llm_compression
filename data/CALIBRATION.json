@@ -1,0 +1,21 @@
+{
+  "file": "data/calib_heldout.pt",
+  "shape": [
+    1269,
+    256
+  ],
+  "total_tokens": 324864,
+  "seq_len": 256,
+  "seed": 1234,
+  "excluded_eval_files": [
+    "data/mmlu_pro_100.jsonl",
+    "data/mmlu_pro_2000.jsonl",
+    "data/livebench_100.jsonl",
+    "data/livebench_200.jsonl"
+  ],
+  "excluded_mmlu_questions": 2095,
+  "excluded_lb_ids": 300,
+  "n_mmlu_prompts_used": 1100,
+  "n_lb_prompts_pool": 900,
+  "packing": "contiguous non-overlapping seq_len slices from chat-templated user prompts (enable_thinking=False), EOS-terminated per prompt"
+}

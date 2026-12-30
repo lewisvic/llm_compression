@@ -1,0 +1,38 @@
+{
+  "seed": 1234,
+  "excluded_quick_100": true,
+  "mmlu_pro_2000": {
+    "file": "data/mmlu_pro_2000.jsonl",
+    "count": 2000,
+    "category_counts": {
+      "biology": 118,
+      "business": 131,
+      "chemistry": 189,
+      "computer science": 68,
+      "economics": 140,
+      "engineering": 161,
+      "health": 136,
+      "history": 63,
+      "law": 183,
+      "math": 225,
+      "other": 154,
+      "philosophy": 82,
+      "physics": 217,
+      "psychology": 133
+    },
+    "pool_size": 11929
+  },
+  "livebench_200": {
+    "file": "data/livebench_200.jsonl",
+    "count": 200,
+    "category_counts": {
+      "coding": 18,
+      "data_analysis": 20,
+      "instruction_following": 57,
+      "language": 26,
+      "math": 52,
+      "reasoning": 27
+    },
+    "pool_size": 1336
+  }
+}

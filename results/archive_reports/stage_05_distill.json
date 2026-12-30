@@ -1,0 +1,117 @@
+{
+  "stage_index": 5,
+  "stage": "distill",
+  "config": {
+    "steps": 30,
+    "lr": 0.0001,
+    "max_batches": 8
+  },
+  "stage_report": {
+    "steps_run": 30,
+    "initial_loss": 0.23616686463356018,
+    "final_loss": 0.513491690158844,
+    "loss_history": [
+      0.23616686463356018,
+      0.26606208086013794,
+      0.21847955882549286,
+      0.24238713085651398,
+      0.6157251000404358,
+      0.432497501373291,
+      0.3292089104652405,
+      0.4523748457431793,
+      0.7576403617858887,
+      0.5224252939224243,
+      0.4236266314983368,
+      0.4207878112792969,
+      0.47222694754600525,
+      0.27669382095336914,
+      0.3275623023509979,
+      0.5736883282661438,
+      0.44498831033706665,
+      0.4436255991458893,
+      0.38644155859947205,
+      0.32067492604255676,
+      0.4553576409816742,
+      0.223375603556633,
+      0.42051640152931213,
+      0.6080506443977356,
+      0.3865639865398407,
+      0.40678563714027405,
+      0.24776263535022736,
+      0.3545217514038086,
+      0.4536726176738739,
+      0.513491690158844
+    ],
+    "target_layers": [
+      31
+    ],
+    "trainable_params": 106027008,
+    "lr": 0.0001,
+    "trainable_mode": "custom",
+    "elapsed_s": 24.687845706939697,
+    "stage": "distill_recover",
+    "config": {
+      "steps": 30,
+      "lr": 0.0001,
+      "max_batches": 8
+    }
+  },
+  "accounting": {
+    "stored_params": 4237873664,
+    "stored_bytes": 8563196928,
+    "generic_params": 4126603776,
+    "generic_bytes": 8253207552,
+    "custom_params": 111269888,
+    "custom_bytes": 309989376,
+    "code_integer_elements": 23173120,
+    "code_integer_bytes": 97935360,
+    "custom_module_counts": {
+      "factorized": 8,
+      "sparse_compact": 4,
+      "vq_permutation": 2
+    },
+    "dtype_param_elements": {
+      "torch.bfloat16": 4126603776
+    }
+  },
+  "accounting_summary": {
+    "baseline_params": 4539265536,
+    "baseline_bytes": 9078531072,
+    "current_params": 4237873664,
+    "current_bytes": 8563196928,
+    "param_ratio": 0.9336033837170966,
+    "byte_ratio": 0.9432359552538854,
+    "param_reduction_pct": 6.639661628290339,
+    "byte_reduction_pct": 5.676404474611463,
+    "bits_per_original_param": 15.091775284062166,
+    "bits_per_stored_item": 16.165082032988135,
+    "code_integer_bytes": 97935360,
+    "custom_module_counts": {
+      "factorized": 8,
+      "sparse_compact": 4,
+      "vq_permutation": 2
+    }
+  },
+  "calibration_loss_proxy": null,
+  "baseline_calibration_loss_proxy": null,
+  "cuda_memory": {
+    "available": true,
+    "devices": [
+      {
+        "index": 0,
+        "name": "NVIDIA GeForce RTX 3090",
+        "total_bytes": 25351356416,
+        "free_bytes": 14365294592,
+        "allocated_bytes": 8797483520,
+        "reserved_bytes": 10617880576,
+        "max_allocated_bytes": 10534816256
+      }
+    ]
+  },
+  "wall_elapsed_s": 24.696343183517456,
+  "fidelity": {
+    "mmlu_pro": {
+      "accuracy": 0.13
+    }
+  }
+}

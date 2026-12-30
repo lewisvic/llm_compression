@@ -1,0 +1,14 @@
+{
+  "stored_params": 4539265536,
+  "stored_bytes": 9078531072,
+  "generic_params": 4539265536,
+  "generic_bytes": 9078531072,
+  "custom_params": 0,
+  "custom_bytes": 0,
+  "code_integer_elements": 0,
+  "code_integer_bytes": 0,
+  "custom_module_counts": {},
+  "dtype_param_elements": {
+    "torch.bfloat16": 4539265536
+  }
+}

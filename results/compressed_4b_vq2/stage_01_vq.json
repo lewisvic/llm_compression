@@ -1,0 +1,120 @@
+{
+  "stage_index": 1,
+  "stage": "vq",
+  "config": {
+    "K": 1024,
+    "G": 16,
+    "iters": 8,
+    "max_matrices": 2,
+    "min_dim": 256
+  },
+  "stage_report": {
+    "stage": "vq_permutation",
+    "config": {
+      "K": 1024,
+      "G": 16,
+      "iters": 8,
+      "max_matrices": 2,
+      "min_dim": 256
+    },
+    "modules": [
+      {
+        "name": "model.language_model.layers.0.linear_attn.in_proj_qkv",
+        "skipped": false,
+        "in_features": 2560,
+        "out_features": 8192,
+        "group_size": 16,
+        "requested_group_size": 16,
+        "num_templates": 1024,
+        "n_groups": 1310720,
+        "old_params": 20971520,
+        "new_stored_params": 2637824,
+        "old_bytes": 41943040,
+        "new_bytes": 13139968,
+        "integer_bytes": 13107200,
+        "rel_frob_error": 0.08980605006217957,
+        "perm_bits": 45
+      },
+      {
+        "name": "model.language_model.layers.1.linear_attn.in_proj_qkv",
+        "skipped": false,
+        "in_features": 2560,
+        "out_features": 8192,
+        "group_size": 16,
+        "requested_group_size": 16,
+        "num_templates": 1024,
+        "n_groups": 1310720,
+        "old_params": 20971520,
+        "new_stored_params": 2637824,
+        "old_bytes": 41943040,
+        "new_bytes": 13139968,
+        "integer_bytes": 13107200,
+        "rel_frob_error": 0.08079647272825241,
+        "perm_bits": 45
+      }
+    ],
+    "vq_modules": 2,
+    "total_old_bytes": 83886080,
+    "total_new_bytes": 26279936,
+    "total_old_params": 41943040,
+    "total_new_stored_params": 5275648,
+    "byte_ratio_this_stage": 0.31328125,
+    "mean_rel_frob_error": 0.08530126139521599,
+    "accounting_note": "Each group of G weights is stored as one template id (uint16) and one packed symmetry code (uint64: Lehmer permutation rank + G sign bits), 10 bytes/group. Both integers per group are counted as stored params; bytes are exact.",
+    "elapsed_s": 2.3261215686798096
+  },
+  "accounting": {
+    "stored_params": 4502598144,
+    "stored_bytes": 9020924928,
+    "generic_params": 4497322496,
+    "generic_bytes": 8994644992,
+    "custom_params": 5275648,
+    "custom_bytes": 26279936,
+    "code_integer_elements": 5242880,
+    "code_integer_bytes": 26214400,
+    "custom_module_counts": {
+      "vq_permutation": 2
+    },
+    "dtype_param_elements": {
+      "torch.bfloat16": 4497322496
+    }
+  },
+  "accounting_summary": {
+    "baseline_params": 4539265536,
+    "baseline_bytes": 9078531072,
+    "current_params": 4502598144,
+    "current_bytes": 9020924928,
+    "param_ratio": 0.9919221751384231,
+    "byte_ratio": 0.9936546844921125,
+    "param_reduction_pct": 0.8077824861576932,
+    "byte_reduction_pct": 0.6345315507887528,
+    "bits_per_original_param": 15.8984749518738,
+    "bits_per_stored_item": 16.027945891677604,
+    "code_integer_bytes": 26214400,
+    "custom_module_counts": {
+      "vq_permutation": 2
+    }
+  },
+  "calibration_loss_proxy": null,
+  "baseline_calibration_loss_proxy": null,
+  "cuda_memory": {
+    "available": true,
+    "devices": [
+      {
+        "index": 0,
+        "name": "NVIDIA GeForce RTX 3090",
+        "total_bytes": 25351356416,
+        "free_bytes": 14740684800,
+        "allocated_bytes": 9029474816,
+        "reserved_bytes": 10265559040,
+        "max_allocated_bytes": 9946168832
+      }
+    ]
+  },
+  "wall_elapsed_s": 2.3522510528564453,
+  "fidelity": {
+    "mmlu_pro": {
+      "accuracy": 0.54
+    }
+  }
+}

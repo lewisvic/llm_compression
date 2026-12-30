@@ -1,0 +1,308 @@
+{
+  "out_dir": "results/compressed_4b_vq2",
+  "checkpoint_dir": "results/compressed_4b_vq2/checkpoint",
+  "stages": [
+    {
+      "stage": "vq",
+      "config": {
+        "K": 1024,
+        "G": 16,
+        "iters": 8,
+        "max_matrices": 2,
+        "min_dim": 256
+      }
+    }
+  ],
+  "baseline_accounting": {
+    "stored_params": 4539265536,
+    "stored_bytes": 9078531072,
+    "generic_params": 4539265536,
+    "generic_bytes": 9078531072,
+    "custom_params": 0,
+    "custom_bytes": 0,
+    "code_integer_elements": 0,
+    "code_integer_bytes": 0,
+    "custom_module_counts": {},
+    "dtype_param_elements": {
+      "torch.bfloat16": 4539265536
+    }
+  },
+  "final_accounting": {
+    "stored_params": 4502598144,
+    "stored_bytes": 9020924928,
+    "generic_params": 4497322496,
+    "generic_bytes": 8994644992,
+    "custom_params": 5275648,
+    "custom_bytes": 26279936,
+    "code_integer_elements": 5242880,
+    "code_integer_bytes": 26214400,
+    "custom_module_counts": {
+      "vq_permutation": 2
+    },
+    "dtype_param_elements": {
+      "torch.bfloat16": 4497322496
+    }
+  },
+  "final_accounting_summary": {
+    "baseline_params": 4539265536,
+    "baseline_bytes": 9078531072,
+    "current_params": 4502598144,
+    "current_bytes": 9020924928,
+    "param_ratio": 0.9919221751384231,
+    "byte_ratio": 0.9936546844921125,
+    "param_reduction_pct": 0.8077824861576932,
+    "byte_reduction_pct": 0.6345315507887528,
+    "bits_per_original_param": 15.8984749518738,
+    "bits_per_stored_item": 16.027945891677604,
+    "code_integer_bytes": 26214400,
+    "custom_module_counts": {
+      "vq_permutation": 2
+    }
+  },
+  "baseline_calibration_loss_proxy": null,
+  "final_calibration_loss_proxy": null,
+  "baseline_speed": {
+    "skipped": false,
+    "new_tokens": 32,
+    "elapsed_s": 2.392835855484009,
+    "tokens_per_s": 13.373253299703347,
+    "max_new_tokens": 32
+  },
+  "final_speed": {
+    "skipped": false,
+    "new_tokens": 32,
+    "elapsed_s": 1.373584508895874,
+    "tokens_per_s": 23.296710026034365,
+    "max_new_tokens": 32
+  },
+  "checkpoint_manifest": {
+    "format": "qwen_compression_harness_v1",
+    "structure": {
+      "custom_modules": {
+        "model.language_model.layers.0.linear_attn.in_proj_qkv": {
+          "kind": "vq_permutation",
+          "in_features": 2560,
+          "out_features": 8192,
+          "bias": false,
+          "group_size": 16,
+          "rank": 1024,
+          "perm_bits": 45,
+          "id_dtype": "uint16",
+          "codebook_dtype": "bfloat16",
+          "n_groups": 1310720
+        },
+        "model.language_model.layers.1.linear_attn.in_proj_qkv": {
+          "kind": "vq_permutation",
+          "in_features": 2560,
+          "out_features": 8192,
+          "bias": false,
+          "group_size": 16,
+          "rank": 1024,
+          "perm_bits": 45,
+          "id_dtype": "uint16",
+          "codebook_dtype": "bfloat16",
+          "n_groups": 1310720
+        }
+      },
+      "mlp_intermediate": {
+        "model.language_model.layers.0.mlp": 9216,
+        "model.language_model.layers.1.mlp": 9216,
+        "model.language_model.layers.2.mlp": 9216,
+        "model.language_model.layers.3.mlp": 9216,
+        "model.language_model.layers.4.mlp": 9216,
+        "model.language_model.layers.5.mlp": 9216,
+        "model.language_model.layers.6.mlp": 9216,
+        "model.language_model.layers.7.mlp": 9216,
+        "model.language_model.layers.8.mlp": 9216,
+        "model.language_model.layers.9.mlp": 9216,
+        "model.language_model.layers.10.mlp": 9216,
+        "model.language_model.layers.11.mlp": 9216,
+        "model.language_model.layers.12.mlp": 9216,
+        "model.language_model.layers.13.mlp": 9216,
+        "model.language_model.layers.14.mlp": 9216,
+        "model.language_model.layers.15.mlp": 9216,
+        "model.language_model.layers.16.mlp": 9216,
+        "model.language_model.layers.17.mlp": 9216,
+        "model.language_model.layers.18.mlp": 9216,
+        "model.language_model.layers.19.mlp": 9216,
+        "model.language_model.layers.20.mlp": 9216,
+        "model.language_model.layers.21.mlp": 9216,
+        "model.language_model.layers.22.mlp": 9216,
+        "model.language_model.layers.23.mlp": 9216,
+        "model.language_model.layers.24.mlp": 9216,
+        "model.language_model.layers.25.mlp": 9216,
+        "model.language_model.layers.26.mlp": 9216,
+        "model.language_model.layers.27.mlp": 9216,
+        "model.language_model.layers.28.mlp": 9216,
+        "model.language_model.layers.29.mlp": 9216,
+        "model.language_model.layers.30.mlp": 9216,
+        "model.language_model.layers.31.mlp": 9216
+      },
+      "dtype": "torch.bfloat16",
+      "model_class": "Qwen3_5ForConditionalGeneration",
+      "model_module": "transformers.models.qwen3_5.modeling_qwen3_5"
+    },
+    "accounting": {
+      "stored_params": 4502598144,
+      "stored_bytes": 9020924928,
+      "generic_params": 4497322496,
+      "generic_bytes": 8994644992,
+      "custom_params": 5275648,
+      "custom_bytes": 26279936,
+      "code_integer_elements": 5242880,
+      "code_integer_bytes": 26214400,
+      "custom_module_counts": {
+        "vq_permutation": 2
+      },
+      "dtype_param_elements": {
+        "torch.bfloat16": 4497322496
+      }
+    },
+    "state_dict_keys": 728,
+    "state_dict_file_bytes": 9021167656,
+    "extra": {
+      "stage_reports": [
+        "stage_01_vq.json"
+      ],
+      "final_summary": {
+        "baseline_params": 4539265536,
+        "baseline_bytes": 9078531072,
+        "current_params": 4502598144,
+        "current_bytes": 9020924928,
+        "param_ratio": 0.9919221751384231,
+        "byte_ratio": 0.9936546844921125,
+        "param_reduction_pct": 0.8077824861576932,
+        "byte_reduction_pct": 0.6345315507887528,
+        "bits_per_original_param": 15.8984749518738,
+        "bits_per_stored_item": 16.027945891677604,
+        "code_integer_bytes": 26214400,
+        "custom_module_counts": {
+          "vq_permutation": 2
+        }
+      }
+    }
+  },
+  "stage_reports": [
+    {
+      "stage_index": 1,
+      "stage": "vq",
+      "config": {
+        "K": 1024,
+        "G": 16,
+        "iters": 8,
+        "max_matrices": 2,
+        "min_dim": 256
+      },
+      "stage_report": {
+        "stage": "vq_permutation",
+        "config": {
+          "K": 1024,
+          "G": 16,
+          "iters": 8,
+          "max_matrices": 2,
+          "min_dim": 256
+        },
+        "modules": [
+          {
+            "name": "model.language_model.layers.0.linear_attn.in_proj_qkv",
+            "skipped": false,
+            "in_features": 2560,
+            "out_features": 8192,
+            "group_size": 16,
+            "requested_group_size": 16,
+            "num_templates": 1024,
+            "n_groups": 1310720,
+            "old_params": 20971520,
+            "new_stored_params": 2637824,
+            "old_bytes": 41943040,
+            "new_bytes": 13139968,
+            "integer_bytes": 13107200,
+            "rel_frob_error": 0.08980605006217957,
+            "perm_bits": 45
+          },
+          {
+            "name": "model.language_model.layers.1.linear_attn.in_proj_qkv",
+            "skipped": false,
+            "in_features": 2560,
+            "out_features": 8192,
+            "group_size": 16,
+            "requested_group_size": 16,
+            "num_templates": 1024,
+            "n_groups": 1310720,
+            "old_params": 20971520,
+            "new_stored_params": 2637824,
+            "old_bytes": 41943040,
+            "new_bytes": 13139968,
+            "integer_bytes": 13107200,
+            "rel_frob_error": 0.08079647272825241,
+            "perm_bits": 45
+          }
+        ],
+        "vq_modules": 2,
+        "total_old_bytes": 83886080,
+        "total_new_bytes": 26279936,
+        "total_old_params": 41943040,
+        "total_new_stored_params": 5275648,
+        "byte_ratio_this_stage": 0.31328125,
+        "mean_rel_frob_error": 0.08530126139521599,
+        "accounting_note": "Each group of G weights is stored as one template id (uint16) and one packed symmetry code (uint64: Lehmer permutation rank + G sign bits), 10 bytes/group. Both integers per group are counted as stored params; bytes are exact.",
+        "elapsed_s": 2.3261215686798096
+      },
+      "accounting": {
+        "stored_params": 4502598144,
+        "stored_bytes": 9020924928,
+        "generic_params": 4497322496,
+        "generic_bytes": 8994644992,
+        "custom_params": 5275648,
+        "custom_bytes": 26279936,
+        "code_integer_elements": 5242880,
+        "code_integer_bytes": 26214400,
+        "custom_module_counts": {
+          "vq_permutation": 2
+        },
+        "dtype_param_elements": {
+          "torch.bfloat16": 4497322496
+        }
+      },
+      "accounting_summary": {
+        "baseline_params": 4539265536,
+        "baseline_bytes": 9078531072,
+        "current_params": 4502598144,
+        "current_bytes": 9020924928,
+        "param_ratio": 0.9919221751384231,
+        "byte_ratio": 0.9936546844921125,
+        "param_reduction_pct": 0.8077824861576932,
+        "byte_reduction_pct": 0.6345315507887528,
+        "bits_per_original_param": 15.8984749518738,
+        "bits_per_stored_item": 16.027945891677604,
+        "code_integer_bytes": 26214400,
+        "custom_module_counts": {
+          "vq_permutation": 2
+        }
+      },
+      "calibration_loss_proxy": null,
+      "baseline_calibration_loss_proxy": null,
+      "cuda_memory": {
+        "available": true,
+        "devices": [
+          {
+            "index": 0,
+            "name": "NVIDIA GeForce RTX 3090",
+            "total_bytes": 25351356416,
+            "free_bytes": 14740684800,
+            "allocated_bytes": 9029474816,
+            "reserved_bytes": 10265559040,
+            "max_allocated_bytes": 9946168832
+          }
+        ]
+      },
+      "wall_elapsed_s": 2.3522510528564453,
+      "fidelity": {
+        "mmlu_pro": {
+          "accuracy": 0.54
+        }
+      }
+    }
+  ],
+  "total_elapsed_s": 29.590337991714478
+}

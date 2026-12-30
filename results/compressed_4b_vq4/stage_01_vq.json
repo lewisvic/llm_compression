@@ -1,0 +1,154 @@
+{
+  "stage_index": 1,
+  "stage": "vq",
+  "config": {
+    "K": 1024,
+    "G": 16,
+    "iters": 8,
+    "max_matrices": 4,
+    "min_dim": 256
+  },
+  "stage_report": {
+    "stage": "vq_permutation",
+    "config": {
+      "K": 1024,
+      "G": 16,
+      "iters": 8,
+      "max_matrices": 4,
+      "min_dim": 256
+    },
+    "modules": [
+      {
+        "name": "model.language_model.layers.0.linear_attn.in_proj_qkv",
+        "skipped": false,
+        "in_features": 2560,
+        "out_features": 8192,
+        "group_size": 16,
+        "requested_group_size": 16,
+        "num_templates": 1024,
+        "n_groups": 1310720,
+        "old_params": 20971520,
+        "new_stored_params": 2637824,
+        "old_bytes": 41943040,
+        "new_bytes": 13139968,
+        "integer_bytes": 13107200,
+        "rel_frob_error": 0.08980605006217957,
+        "perm_bits": 45
+      },
+      {
+        "name": "model.language_model.layers.1.linear_attn.in_proj_qkv",
+        "skipped": false,
+        "in_features": 2560,
+        "out_features": 8192,
+        "group_size": 16,
+        "requested_group_size": 16,
+        "num_templates": 1024,
+        "n_groups": 1310720,
+        "old_params": 20971520,
+        "new_stored_params": 2637824,
+        "old_bytes": 41943040,
+        "new_bytes": 13139968,
+        "integer_bytes": 13107200,
+        "rel_frob_error": 0.08079647272825241,
+        "perm_bits": 45
+      },
+      {
+        "name": "model.language_model.layers.2.linear_attn.in_proj_qkv",
+        "skipped": false,
+        "in_features": 2560,
+        "out_features": 8192,
+        "group_size": 16,
+        "requested_group_size": 16,
+        "num_templates": 1024,
+        "n_groups": 1310720,
+        "old_params": 20971520,
+        "new_stored_params": 2637824,
+        "old_bytes": 41943040,
+        "new_bytes": 13139968,
+        "integer_bytes": 13107200,
+        "rel_frob_error": 0.07952849566936493,
+        "perm_bits": 45
+      },
+      {
+        "name": "model.language_model.layers.3.self_attn.q_proj",
+        "skipped": false,
+        "in_features": 2560,
+        "out_features": 8192,
+        "group_size": 16,
+        "requested_group_size": 16,
+        "num_templates": 1024,
+        "n_groups": 1310720,
+        "old_params": 20971520,
+        "new_stored_params": 2637824,
+        "old_bytes": 41943040,
+        "new_bytes": 13139968,
+        "integer_bytes": 13107200,
+        "rel_frob_error": 0.08405962586402893,
+        "perm_bits": 45
+      }
+    ],
+    "vq_modules": 4,
+    "total_old_bytes": 167772160,
+    "total_new_bytes": 52559872,
+    "total_old_params": 83886080,
+    "total_new_stored_params": 10551296,
+    "byte_ratio_this_stage": 0.31328125,
+    "mean_rel_frob_error": 0.08354766108095646,
+    "accounting_note": "Each group of G weights is stored as one template id (uint16) and one packed symmetry code (uint64: Lehmer permutation rank + G sign bits), 10 bytes/group. Both integers per group are counted as stored params; bytes are exact.",
+    "elapsed_s": 4.835320234298706
+  },
+  "accounting": {
+    "stored_params": 4465930752,
+    "stored_bytes": 8963318784,
+    "generic_params": 4455379456,
+    "generic_bytes": 8910758912,
+    "custom_params": 10551296,
+    "custom_bytes": 52559872,
+    "code_integer_elements": 10485760,
+    "code_integer_bytes": 52428800,
+    "custom_module_counts": {
+      "vq_permutation": 4
+    },
+    "dtype_param_elements": {
+      "torch.bfloat16": 4455379456
+    }
+  },
+  "accounting_summary": {
+    "baseline_params": 4539265536,
+    "baseline_bytes": 9078531072,
+    "current_params": 4465930752,
+    "current_bytes": 8963318784,
+    "param_ratio": 0.9838443502768462,
+    "byte_ratio": 0.987309368984225,
+    "param_reduction_pct": 1.6155649723153753,
+    "byte_reduction_pct": 1.2690631015774945,
+    "bits_per_original_param": 15.7969499037476,
+    "bits_per_stored_item": 16.056350681184945,
+    "code_integer_bytes": 52428800,
+    "custom_module_counts": {
+      "vq_permutation": 4
+    }
+  },
+  "calibration_loss_proxy": null,
+  "baseline_calibration_loss_proxy": null,
+  "cuda_memory": {
+    "available": true,
+    "devices": [
+      {
+        "index": 0,
+        "name": "NVIDIA GeForce RTX 3090",
+        "total_bytes": 25351356416,
+        "free_bytes": 14740684800,
+        "allocated_bytes": 8971868672,
+        "reserved_bytes": 10265559040,
+        "max_allocated_bytes": 9972448768
+      }
+    ]
+  },
+  "wall_elapsed_s": 4.865243434906006,
+  "fidelity": {
+    "mmlu_pro": {
+      "accuracy": 0.53
+    }
+  }
+}

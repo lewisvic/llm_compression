@@ -1,0 +1,107 @@
+{
+  "metadata": {
+    "model": "models/Qwen3.5-4B",
+    "benchmarks": [
+      "mmlu_pro"
+    ],
+    "limit": 4,
+    "data_dir": "/workspace/qwen_compression/data",
+    "seed": 42,
+    "max_new_tokens": 384,
+    "batch_size": 4,
+    "device": "cuda:1",
+    "dtype": "bfloat16",
+    "enable_thinking": false,
+    "greedy_decoding": true,
+    "model_load_time_sec": 7.372303046984598,
+    "generated_tokens_estimate": 512,
+    "generation_time_sec": 7.00663293316029,
+    "tokens_per_sec": 73.07361537049525,
+    "peak_vram_gb": 0.0,
+    "vram_allocated_gb": 0.0,
+    "timestamp": "2026-12-30T16:42:24.316266+00:00"
+  },
+  "results": {
+    "mmlu_pro": {
+      "benchmark": "mmlu_pro",
+      "count": 4,
+      "accuracy": 0.75,
+      "by_category": {
+        "biology": {
+          "count": 4,
+          "accuracy": 0.75
+        }
+      },
+      "records": [
+        {
+          "benchmark": "mmlu_pro",
+          "question_id": 2830,
+          "category": "biology",
+          "task": null,
+          "prompt": "<|im_start|>user\nA male bacterium conjugates with a female bacterium. After conjugation, the female becomes a male. Account for this \"sexchange\".\n\nOptions:\nA. The female bacterium becomes a male as a result of nutrient deficiency\nB. The female becomes a male by receiving one copy of the F factor\nC. The female bacterium becomes a male through the process of osmosis\nD. The female bacterium becomes a male through gene mutation\nE. The female bacterium becomes a male after receiving multiple copies of non-F factor genes\nF. The female bacterium becomes a male through binary fission\nG. The female bacterium becomes a male by incorporating a plasmid unrelated to the F factor\nH. The female bacterium becomes a male after exposure to antibiotics\nI. The female bacterium becomes a male due to a viral infection\nJ. The female bacterium becomes a male due to environmental factors\n\nAnswer with the letter of the correct option (A-J).<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n",
+          "response": "In bacterial conjugation, the ability to act as a \"male\" (donor) is determined by the presence of the **F factor** (fertility factor), which is a specific plasmid. \n\n1.  **Initial State**: The male bacterium possesses the F plasmid, while the female bacterium does not.\n2.  **Conjugation Process**: During conjugation, a pilus forms between the two cells, and a single strand of the F plasmid DNA is transferred from the donor (male) to the recipient (female).\n3.  **Post-Conjugation State**:",
+          "score": 0.0,
+          "correct": false,
+          "parsed": {
+            "parsed_answer": "F",
+            "ground_truth": "B"
+          }
+        },
+        {
+          "benchmark": "mmlu_pro",
+          "question_id": 2910,
+          "category": "biology",
+          "task": null,
+          "prompt": "<|im_start|>user\nHow can radioactive isotopes be used in biological research such as tracing the pathways of compounds synthesized in the living cell?\n\nOptions:\nA. Labeling substance with radioactive isotopes is a powerful method for studying specific metabolic pathways, as well as being applicable to many other areas of biological research.\nB. Radioactive isotopes are used for improving the flavor and texture of food products.\nC. Radioactive isotopes are used to stimulate the immune system in organisms.\nD. Radioactive isotopes are used to increase the oxygen-carrying capacity of blood.\nE. Radioactive isotopes are used to enhance the growth of agricultural crops.\nF. Radioactive isotopes are used as a direct nutrient supplement in animal diets.\nG. Radioactive isotopes are primarily used to create glow-in-the-dark materials for scientific equipment.\nH. Radioactive isotopes are used to provide energy for spacecrafts.\nI. Radioactive isotopes are used to kill cancer cells.\nJ. Radioactive isotopes are used for dating archaeological samples.\n\nAnswer with the letter of the correct option (A-J).<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n",
+          "response": "A",
+          "score": 1.0,
+          "correct": true,
+          "parsed": {
+            "parsed_answer": "A",
+            "ground_truth": "A"
+          }
+        },
+        {
+          "benchmark": "mmlu_pro",
+          "question_id": 2920,
+          "category": "biology",
+          "task": null,
+          "prompt": "<|im_start|>user\nWhich of the following would most likely describe the fate of a vesicle formed as a result of phagocytosis?\n\nOptions:\nA. The vesicle remains intact and floats freely in the cytoplasm.\nB. The vesicle merges with a Golgi apparatus.\nC. The vesicle merges with a mitochondrion.\nD. The vesicle fuses with the cell membrane and its contents are expelled out of the cell.\nE. The vesicle breaks down on its own without merging with any other organelle.\nF. The vesicle merges with a lysosome.\nG. The vesicle releases its contents to the cytoplasm to be digested.\nH. The vesicle is absorbed by the endoplasmic reticulum.\nI. The vesicle is shuttled to the nucleus, and its contents become part of the nucleolus.\nJ. The vesicle merges with a peroxisome.\n\nAnswer with the letter of the correct option (A-J).<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n",
+          "response": "F",
+          "score": 1.0,
+          "correct": true,
+          "parsed": {
+            "parsed_answer": "F",
+            "ground_truth": "F"
+          }
+        },
+        {
+          "benchmark": "mmlu_pro",
+          "question_id": 2948,
+          "category": "biology",
+          "task": null,
+          "prompt": "<|im_start|>user\nWhat is differential reproduction? What factors bring about differential reproduction?\n\nOptions:\nA. Differential reproduction is the result of equal survival rates for all genotypes within a population\nB. Differential reproduction is driven exclusively by the presence of predators in an ecosystem\nC. Differential reproduction occurs when certain traits prevent any mating from happening\nD. Differential reproduction is when genetic mutations are the only factor influencing which offspring survive\nE. Differential reproduction is purely based on random mating\nF. Differential reproduction is determined solely by the environmental temperature during breeding seasons\nG. Differential reproduction is related to the physical strength of the species\nH. Differential reproduction is when all offsprings have the same genotype\nI. Differential reproduction occurs when the percentage of viable offspring carrying a certain genotype cannot be accounted for by purely random mating. It results from nonrandom mating, differential fecundity, or differences in zygote viability or offspring fertility.\nJ. Differential reproduction occurs when all offspring inherit traits randomly, regardless of parental genotypes\n\nAnswer with the letter of the correct option (A-J).<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n",
+          "response": "I\n\n**Explanation:**\nDifferential reproduction is a fundamental concept in evolutionary biology where individuals with certain heritable traits survive and reproduce at higher rates than others. This process is the engine of natural selection.\n\n*   **Option I** correctly defines differential reproduction. It states that the proportion of viable offspring with a specific genotype cannot be explained by random mating alone. Instead, it arises from factors such as:\n    *   **Nonrandom mating:** Individuals choosing mates based on specific traits.\n    *   **Differential fecundity:** Some individuals producing more offspring than others.\n    *   **Differences in zyg",
+          "score": 1.0,
+          "correct": true,
+          "parsed": {
+            "parsed_answer": "I",
+            "ground_truth": "I"
+          }
+        }
+      ],
+      "timing": {
+        "total_time_sec": 7.050143954111263,
+        "generation_time_sec": 7.00663293316029,
+        "generated_tokens_estimate": 512,
+        "tokens_per_sec": 73.07361537049525
+      }
+    }
+  },
+  "overall": {
+    "mmlu_pro": {
+      "count": 4,
+      "accuracy": 0.75
+    }
+  }
+}

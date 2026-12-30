@@ -1,0 +1,1240 @@
+"""Compression interventions adapted from /workspace/compression.md.
+
+Implemented for general transformer blocks, with explicit support for Qwen3.5's
+gated MLP (gate_proj / up_proj / down_proj) and hybrid attention blocks.
+
+Design principles:
+  * operate on named modules discovered from the loaded model;
+  * every compressed representation reports its real stored elements and bytes
+    (including integer codes and index buffers, which in the blog are counted as
+    parameters / bytes too);
+  * custom modules support save/reload and fast cached inference.
+"""
+from __future__ import annotations
+
+import math
+import re
+import time
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+from .model_utils import (
+    find_decoder_layers,
+    find_mlp_modules,
+    get_module_by_name,
+    get_text_model,
+    module_device,
+)
+
+
+# ---------------------------------------------------------------------------
+# Custom modules
+# ---------------------------------------------------------------------------
+
+
+class FactorizedLinear(nn.Module):
+    """W (out, in) ~= weight_b (out, r) @ weight_a (r, in), optional bias."""
+
+    def __init__(
+        self,
+        in_features: int,
+        out_features: int,
+        rank: int,
+        bias: bool = False,
+        dtype: Optional[torch.dtype] = None,
+        device=None,
+    ):
+        super().__init__()
+        self.in_features = in_features
+        self.out_features = out_features
+        self.rank = rank
+        kw = {"dtype": dtype, "device": device}
+        self.weight_a = nn.Parameter(torch.empty(rank, in_features, **kw))
+        self.weight_b = nn.Parameter(torch.empty(out_features, rank, **kw))
+        if bias:
+            self.bias = nn.Parameter(torch.empty(out_features, **kw))
+        else:
+            self.register_parameter("bias", None)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return F.linear(F.linear(x, self.weight_a), self.weight_b, self.bias)
+
+    @torch.no_grad()
+    def dense_weight(self) -> torch.Tensor:
+        return self.weight_b @ self.weight_a
+
+    def storage_stats(self) -> Dict[str, Any]:
+        tensors = [self.weight_a, self.weight_b]
+        if self.bias is not None:
+            tensors.append(self.bias)
+        total_elems = sum(t.numel() for t in tensors)
+        total_bytes = sum(t.numel() * t.element_size() for t in tensors)
+        return {
+            "kind": "factorized",
+            "stored_params": total_elems,
+            "integer_elements": 0,
+            "integer_bytes": 0,
+            "stored_bytes": total_bytes,
+            "tensors": [(tuple(t.shape), str(t.dtype)) for t in tensors],
+        }
+
+
+class SparseLinear(nn.Module):
+    """Compact unstructured sparse linear: values + int indices (COO-ish flat).
+
+    Position indices are not counted as parameters (matching the blog), but are
+    counted in stored bytes.  The dense matrix is reconstructed for matmul and
+    cached for grad-free inference.
+    """
+
+    def __init__(
+        self,
+        in_features: int,
+        out_features: int,
+        nnz: int,
+        bias: bool = False,
+        dtype: Optional[torch.dtype] = None,
+        device=None,
+        index_dtype: torch.dtype = torch.int32,
+    ):
+        super().__init__()
+        self.in_features = in_features
+        self.out_features = out_features
+        self.nnz = nnz
+        self.register_buffer("indices", torch.zeros(nnz, dtype=index_dtype, device=device))
+        self.values = nn.Parameter(torch.zeros(nnz, dtype=dtype or torch.float32, device=device))
+        if bias:
+            self.bias = nn.Parameter(torch.zeros(out_features, dtype=dtype or torch.float32, device=device))
+        else:
+            self.register_parameter("bias", None)
+        self._cache: Optional[torch.Tensor] = None
+
+    def _apply(self, fn, recurse=True):
+        self._cache = None
+        return super()._apply(fn, recurse)
+
+    def _load_from_state_dict(self, *args, **kwargs):
+        self._cache = None
+        return super()._load_from_state_dict(*args, **kwargs)
+
+    def invalidate_cache(self):
+        self._cache = None
+
+    def dense_weight(self) -> torch.Tensor:
+        use_cache = (not self.training) and (not torch.is_grad_enabled())
+        if use_cache and self._cache is not None:
+            return self._cache
+        w = torch.zeros(
+            self.out_features * self.in_features,
+            dtype=self.values.dtype,
+            device=self.values.device,
+        )
+        w = w.scatter(0, self.indices.long(), self.values)
+        w = w.view(self.out_features, self.in_features)
+        if use_cache:
+            self._cache = w.detach()
+        return w
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return F.linear(x, self.dense_weight(), self.bias)
+
+    def storage_stats(self) -> Dict[str, Any]:
+        val_elems = self.values.numel() + (self.bias.numel() if self.bias is not None else 0)
+        val_bytes = self.values.numel() * self.values.element_size()
+        if self.bias is not None:
+            val_bytes += self.bias.numel() * self.bias.element_size()
+        idx_bytes = self.indices.numel() * self.indices.element_size()
+        return {
+            "kind": "sparse_compact",
+            "stored_params": val_elems,
+            "integer_elements": self.indices.numel(),
+            "integer_bytes": idx_bytes,
+            "stored_bytes": val_bytes + idx_bytes,
+            "tensors": [
+                (tuple(self.values.shape), str(self.values.dtype)),
+                (tuple(self.indices.shape), str(self.indices.dtype)),
+            ],
+        }
+
+
+def _factorials(g: int, device=None) -> torch.Tensor:
+    vals = [1]
+    for i in range(1, g + 1):
+        vals.append(vals[-1] * i)
+    return torch.tensor(vals, dtype=torch.int64, device=device)
+
+
+def permutation_bits(g: int) -> int:
+    return max(1, (math.factorial(g) - 1).bit_length())
+
+
+def encode_permutations(order: torch.Tensor) -> torch.Tensor:
+    """Lehmer rank for permutations in `order` (N, G)."""
+    n, g = order.shape
+    device = order.device
+    fact = _factorials(g, device)
+    rank = torch.zeros(n, dtype=torch.int64, device=device)
+    avail = torch.ones((n, g), dtype=torch.bool, device=device)
+    ar = torch.arange(g, dtype=torch.int64, device=device)
+    for i in range(g):
+        val = order[:, i]
+        less = (avail & (ar.unsqueeze(0) < val.unsqueeze(1))).sum(dim=1)
+        rank = rank + less * fact[g - 1 - i]
+        avail.scatter_(1, val.unsqueeze(1), False)
+    return rank
+
+
+def decode_permutations(rank: torch.Tensor, g: int) -> torch.Tensor:
+    n = rank.shape[0]
+    device = rank.device
+    fact = _factorials(g, device)
+    r = rank.clone()
+    order = torch.zeros((n, g), dtype=torch.int64, device=device)
+    avail = torch.ones((n, g), dtype=torch.bool, device=device)
+    for i in range(g):
+        f = fact[g - 1 - i]
+        idx = r // f
+        r = r % f
+        cum = avail.to(torch.int16).cumsum(dim=1)
+        target = idx.unsqueeze(1) + 1
+        pos = (cum == target).to(torch.uint8).argmax(dim=1)
+        order[:, i] = pos
+        avail.scatter_(1, pos.unsqueeze(1), False)
+    return order
+
+
+@torch.no_grad()
+def canonicalize_groups(wgroups: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Fold groups (N, G) under signed permutations to non-negative sorted vectors."""
+    abs_w = wgroups.abs()
+    order = torch.argsort(abs_w, dim=1, descending=True, stable=True)
+    canonical = torch.gather(abs_w, 1, order)
+    signed = torch.gather(wgroups, 1, order)
+    signs_neg = signed < 0
+    return canonical, order, signs_neg
+
+
+@torch.no_grad()
+def _assign_to_templates(canonical: torch.Tensor, templates: torch.Tensor, chunk: int = 32768) -> torch.Tensor:
+    n = canonical.shape[0]
+    device = canonical.device
+    ids = torch.empty(n, dtype=torch.int64, device=device)
+    t_sq = templates.pow(2).sum(dim=1)
+    for s in range(0, n, chunk):
+        c = canonical[s:s + chunk]
+        d = c.pow(2).sum(dim=1, keepdim=True) - 2.0 * (c @ templates.t()) + t_sq.unsqueeze(0)
+        ids[s:s + chunk] = d.argmin(dim=1)
+    return ids
+
+
+@torch.no_grad()
+def kmeans_canonical(
+    canonical: torch.Tensor,
+    k: int,
+    iters: int = 12,
+    seed: int = 0,
+    chunk: int = 32768,
+) -> torch.Tensor:
+    """K-means on sorted canonical vectors; returns templates sorted descending."""
+    n, g = canonical.shape
+    k = max(1, min(k, n))
+    device = canonical.device
+    gen = torch.Generator(device=device)
+    gen.manual_seed(seed)
+    if n <= 2_000_000:
+        perm = torch.randperm(n, device=device, generator=gen)[:k]
+    else:
+        perm = torch.randint(0, n, (k,), device=device, generator=gen)
+    templates = canonical[perm].clone()
+    templates, _ = torch.sort(templates, dim=1, descending=True)
+    for _ in range(max(0, iters)):
+        ids = _assign_to_templates(canonical, templates, chunk=chunk)
+        sums = torch.zeros_like(templates)
+        counts = torch.zeros(k, dtype=torch.float32, device=device)
+        # Accumulate in chunks to avoid large indexed add memory.
+        for s in range(0, n, chunk):
+            c = canonical[s:s + chunk]
+            i = ids[s:s + chunk]
+            sums.index_add_(0, i, c)
+            counts.index_add_(0, i, torch.ones(i.shape[0], dtype=torch.float32, device=device))
+        empty = counts == 0
+        if empty.any():
+            # Reseed empty clusters from random canonical vectors.
+            rnd = torch.randint(0, n, (int(empty.sum()),), device=device, generator=gen)
+            sums[empty] = canonical[rnd]
+            counts[empty] = 1.0
+        templates = sums / counts.unsqueeze(1)
+        templates, _ = torch.sort(templates, dim=1, descending=True)
+    return templates
+
+
+@torch.no_grad()
+def choose_group_size(in_features: int, preferred: Sequence[int] = (16, 8, 4, 2)) -> int:
+    for g in preferred:
+        if in_features % g == 0:
+            return g
+    return 1
+
+
+@torch.no_grad()
+def vq_encode_weights(
+    weight: torch.Tensor,
+    k: int = 256,
+    group_size: Optional[int] = None,
+    iters: int = 12,
+    seed: int = 0,
+    device: Optional[torch.device] = None,
+    provided_codebook: Optional[torch.Tensor] = None,
+    chunk: int = 32768,
+) -> Dict[str, Any]:
+    """Encode a weight matrix with template + signed-permutation codes.
+
+    Each group of G weights is stored as two integers: template id and a packed
+    symmetry code (Lehmer permutation rank | sign bits).
+    """
+    out_f, in_f = weight.shape
+    g = group_size or choose_group_size(in_f)
+    if g < 1 or in_f % g != 0:
+        raise ValueError(f"group_size={g} does not divide in_features={in_f}")
+    if g > 20:
+        raise ValueError("group_size too large for packed symmetry code")
+    dev = device or weight.device
+    wg = weight.detach().float().to(dev).reshape(-1, g)
+    n_groups = wg.shape[0]
+    canonical, order, signs_neg = canonicalize_groups(wg)
+    if provided_codebook is not None:
+        templates = provided_codebook.detach().float().to(dev)
+        if templates.shape[1] != g:
+            raise ValueError("codebook group size mismatch")
+        k_eff = templates.shape[0]
+        ids = _assign_to_templates(canonical, templates, chunk=chunk)
+    else:
+        k_eff = max(1, min(k, n_groups))
+        templates = kmeans_canonical(canonical, k_eff, iters=iters, seed=seed, chunk=chunk)
+        ids = _assign_to_templates(canonical, templates, chunk=chunk)
+    pbits = permutation_bits(g)
+    perm_rank = encode_permutations(order)
+    sign_mask = torch.zeros(n_groups, dtype=torch.int64, device=dev)
+    for j in range(g):
+        sign_mask |= signs_neg[:, j].long() << j
+    assert pbits + g <= 63, f"symmetry code overflow: pbits={pbits}, g={g}"
+    sym = perm_rank | (sign_mask << pbits)
+    id_dtype = torch.uint16 if k_eff <= 65535 else torch.int32
+    codebook = templates.to(dtype=weight.dtype if weight.dtype.is_floating_point else torch.float32)
+    return {
+        "codebook": codebook,
+        "template_ids": ids.to(id_dtype),
+        "sym_codes": sym.to(torch.uint64),
+        "group_size": g,
+        "n_groups": n_groups,
+        "rank": k_eff,
+        "perm_bits": pbits,
+        "shape": tuple(weight.shape),
+    }
+
+
+@torch.no_grad()
+def vq_decode_weights(
+    codebook: torch.Tensor,
+    template_ids: torch.Tensor,
+    sym_codes: torch.Tensor,
+    shape: Tuple[int, int],
+    group_size: int,
+    perm_bits: Optional[int] = None,
+    out_dtype: Optional[torch.dtype] = None,
+    chunk: int = 65536,
+) -> torch.Tensor:
+    g = group_size
+    out_f, in_f = shape
+    n_groups = template_ids.numel()
+    assert n_groups * g == out_f * in_f, (n_groups, g, shape)
+    pbits = perm_bits if perm_bits is not None else permutation_bits(g)
+    device = codebook.device
+    target_dtype = out_dtype or codebook.dtype
+    w_flat = torch.empty(n_groups * g, dtype=target_dtype, device=device)
+    low_mask = (1 << pbits) - 1
+    sign_mask_all = (1 << g) - 1
+    for s in range(0, n_groups, chunk):
+        e = min(n_groups, s + chunk)
+        ids = template_ids[s:e].long()
+        sym = sym_codes[s:e].to(torch.int64)
+        rank = sym & low_mask
+        sign_bits = (sym >> pbits) & sign_mask_all
+        order = decode_permutations(rank, g)
+        t = codebook[ids].float()  # (n, G)
+        signs = torch.ones_like(t)
+        for j in range(g):
+            neg = ((sign_bits >> j) & 1).bool()
+            signs[:, j] = torch.where(neg, -signs[:, j], signs[:, j])
+        signed = t * signs
+        out_g = torch.zeros_like(signed)
+        out_g.scatter_(1, order, signed)
+        w_flat[s * g:e * g] = out_g.reshape(-1).to(target_dtype)
+    return w_flat.view(out_f, in_f)
+
+
+class VQLinear(nn.Module):
+    """Linear layer stored as permutation-code vector quantized weights."""
+
+    def __init__(
+        self,
+        in_features: int,
+        out_features: int,
+        group_size: int,
+        rank: int,
+        bias: bool = False,
+        dtype: Optional[torch.dtype] = None,
+        device=None,
+        codebook: Optional[torch.Tensor] = None,
+        perm_bits: Optional[int] = None,
+        id_dtype: torch.dtype = torch.uint16,
+    ):
+        super().__init__()
+        self.in_features = in_features
+        self.out_features = out_features
+        self.group_size = group_size
+        self.rank = rank
+        self.perm_bits = perm_bits if perm_bits is not None else permutation_bits(group_size)
+        self.n_groups = (in_features * out_features) // group_size
+        dt = dtype or torch.float32
+        if codebook is None:
+            codebook = torch.zeros(rank, group_size, dtype=dt, device=device)
+        else:
+            codebook = codebook.detach().to(dtype=dt, device=device)
+            self.rank = codebook.shape[0]
+        self.codebook = nn.Parameter(codebook, requires_grad=False)
+        self.register_buffer("template_ids", torch.zeros(self.n_groups, dtype=id_dtype, device=device))
+        self.register_buffer("sym_codes", torch.zeros(self.n_groups, dtype=torch.uint64, device=device))
+        if bias:
+            self.bias = nn.Parameter(torch.zeros(out_features, dtype=dt, device=device))
+        else:
+            self.register_parameter("bias", None)
+        self._cache: Optional[torch.Tensor] = None
+
+    def _apply(self, fn, recurse=True):
+        self._cache = None
+        return super()._apply(fn, recurse)
+
+    def _load_from_state_dict(self, *args, **kwargs):
+        self._cache = None
+        return super()._load_from_state_dict(*args, **kwargs)
+
+    def invalidate_cache(self):
+        self._cache = None
+
+    def dense_weight(self) -> torch.Tensor:
+        use_cache = (not self.training) and (not torch.is_grad_enabled())
+        if use_cache and self._cache is not None:
+            return self._cache
+        dtype = self.codebook.dtype
+        w = vq_decode_weights(
+            self.codebook,
+            self.template_ids,
+            self.sym_codes,
+            (self.out_features, self.in_features),
+            self.group_size,
+            perm_bits=self.perm_bits,
+            out_dtype=dtype,
+        )
+        if use_cache:
+            self._cache = w.detach()
+        return w
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return F.linear(x, self.dense_weight(), self.bias)
+
+    def storage_stats(self) -> Dict[str, Any]:
+        codebook_elems = self.codebook.numel()
+        id_elems = self.template_ids.numel()
+        sym_elems = self.sym_codes.numel()
+        codebook_bytes = self.codebook.numel() * self.codebook.element_size()
+        id_bytes = self.template_ids.numel() * self.template_ids.element_size()
+        sym_bytes = self.sym_codes.numel() * self.sym_codes.element_size()
+        bias_elems = self.bias.numel() if self.bias is not None else 0
+        bias_bytes = self.bias.numel() * self.bias.element_size() if self.bias is not None else 0
+        # Blog convention: templates + both integer codes per group count as params.
+        return {
+            "kind": "vq_permutation",
+            "stored_params": codebook_elems + id_elems + sym_elems + bias_elems,
+            "integer_elements": id_elems + sym_elems,
+            "integer_bytes": id_bytes + sym_bytes,
+            "stored_bytes": codebook_bytes + id_bytes + sym_bytes + bias_bytes,
+            "codebook_params": codebook_elems,
+            "bias_params": bias_elems,
+            "n_groups": self.n_groups,
+            "group_size": self.group_size,
+            "rank": self.rank,
+            "tensors": [
+                (tuple(self.codebook.shape), str(self.codebook.dtype)),
+                (tuple(self.template_ids.shape), str(self.template_ids.dtype)),
+                (tuple(self.sym_codes.shape), str(self.sym_codes.dtype)),
+            ],
+        }
+
+
+class Int8Linear(nn.Module):
+    """Simple reference baseline: per-row symmetric int8 weight quantization."""
+
+    def __init__(
+        self,
+        in_features: int,
+        out_features: int,
+        bias: bool = False,
+        dtype: Optional[torch.dtype] = None,
+        device=None,
+    ):
+        super().__init__()
+        self.in_features = in_features
+        self.out_features = out_features
+        self.register_buffer("qweight", torch.zeros((out_features, in_features), dtype=torch.int8, device=device))
+        self.register_buffer("scales", torch.zeros(out_features, dtype=torch.float16, device=device))
+        if bias:
+            self.bias = nn.Parameter(torch.zeros(out_features, dtype=dtype or torch.float16, device=device))
+        else:
+            self.register_parameter("bias", None)
+        self._cache: Optional[torch.Tensor] = None
+
+    def _apply(self, fn, recurse=True):
+        self._cache = None
+        return super()._apply(fn, recurse)
+
+    def _load_from_state_dict(self, *args, **kwargs):
+        self._cache = None
+        return super()._load_from_state_dict(*args, **kwargs)
+
+    def dense_weight(self) -> torch.Tensor:
+        if not torch.is_grad_enabled() and self._cache is not None:
+            return self._cache
+        w = self.qweight.float() * self.scales.float().unsqueeze(1)
+        out_dtype = self.bias.dtype if self.bias is not None else torch.float16
+        w = w.to(out_dtype)
+        if not torch.is_grad_enabled():
+            self._cache = w.detach()
+        return w
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return F.linear(x, self.dense_weight().to(x.dtype), self.bias)
+
+    def storage_stats(self) -> Dict[str, Any]:
+        q_bytes = self.qweight.numel() * self.qweight.element_size()
+        s_bytes = self.scales.numel() * self.scales.element_size()
+        bias_elems = self.bias.numel() if self.bias is not None else 0
+        bias_bytes = self.bias.numel() * self.bias.element_size() if self.bias is not None else 0
+        return {
+            "kind": "int8_row",
+            "stored_params": self.qweight.numel() + self.scales.numel() + bias_elems,
+            "integer_elements": self.qweight.numel(),
+            "integer_bytes": q_bytes,
+            "stored_bytes": q_bytes + s_bytes + bias_bytes,
+            "tensors": [
+                (tuple(self.qweight.shape), str(self.qweight.dtype)),
+                (tuple(self.scales.shape), str(self.scales.dtype)),
+            ],
+        }
+
+
+
+class GroupInt8Linear(nn.Module):
+    """Per-group symmetric int8 weight quantization (reference extension).
+
+    Groups of ``group_size`` weights along the input dimension of each output
+    row share one fp16 scale.  This is still purely a quantization baseline,
+    not the mechanistic intervention path.
+    """
+
+    def __init__(
+        self,
+        in_features: int,
+        out_features: int,
+        group_size: int = 128,
+        bias: bool = False,
+        dtype: Optional[torch.dtype] = None,
+        device=None,
+    ):
+        super().__init__()
+        if in_features % group_size != 0:
+            raise ValueError(f"group_size={group_size} does not divide in_features={in_features}")
+        self.in_features = in_features
+        self.out_features = out_features
+        self.group_size = int(group_size)
+        self.n_groups_per_row = in_features // self.group_size
+        self.register_buffer("qweight", torch.zeros((out_features, in_features), dtype=torch.int8, device=device))
+        self.register_buffer("scales", torch.zeros((out_features, self.n_groups_per_row), dtype=torch.float16, device=device))
+        if bias:
+            self.bias = nn.Parameter(torch.zeros(out_features, dtype=dtype or torch.float16, device=device))
+        else:
+            self.register_parameter("bias", None)
+        self._cache: Optional[torch.Tensor] = None
+
+    def _apply(self, fn, recurse=True):
+        self._cache = None
+        return super()._apply(fn, recurse)
+
+    def _load_from_state_dict(self, *args, **kwargs):
+        self._cache = None
+        return super()._load_from_state_dict(*args, **kwargs)
+
+    def invalidate_cache(self):
+        self._cache = None
+
+    def dense_weight(self) -> torch.Tensor:
+        if not torch.is_grad_enabled() and self._cache is not None:
+            return self._cache
+        w = self.qweight.float().reshape(self.out_features, self.n_groups_per_row, self.group_size)
+        w = (w * self.scales.float().unsqueeze(2)).reshape(self.out_features, self.in_features)
+        out_dtype = self.bias.dtype if self.bias is not None else torch.float16
+        w = w.to(out_dtype)
+        if not torch.is_grad_enabled():
+            self._cache = w.detach()
+        return w
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return F.linear(x, self.dense_weight().to(x.dtype), self.bias)
+
+    def storage_stats(self) -> Dict[str, Any]:
+        q_bytes = self.qweight.numel() * self.qweight.element_size()
+        s_bytes = self.scales.numel() * self.scales.element_size()
+        bias_elems = self.bias.numel() if self.bias is not None else 0
+        bias_bytes = self.bias.numel() * self.bias.element_size() if self.bias is not None else 0
+        return {
+            "kind": "int8_group",
+            "stored_params": self.qweight.numel() + self.scales.numel() + bias_elems,
+            "integer_elements": self.qweight.numel(),
+            "integer_bytes": q_bytes,
+            "stored_bytes": q_bytes + s_bytes + bias_bytes,
+            "group_size": self.group_size,
+            "tensors": [
+                (tuple(self.qweight.shape), str(self.qweight.dtype)),
+                (tuple(self.scales.shape), str(self.scales.dtype)),
+            ],
+        }
+
+CUSTOM_MODULE_TYPES = (FactorizedLinear, SparseLinear, VQLinear, Int8Linear, GroupInt8Linear)
+
+
+# ---------------------------------------------------------------------------
+# FFN activation-calibrated unit pruning
+# ---------------------------------------------------------------------------
+
+
+def _mlp_importance_hook(stats: Dict[str, Any], mlp: nn.Module):
+    """Return a hook that accumulates squared output contribution per unit."""
+
+    def hook(module, inputs, output):
+        if not inputs:
+            return
+        x = inputs[0]
+        if x.device.type == "meta":
+            return
+        with torch.no_grad():
+            gate = module.gate_proj(x)
+            up = module.up_proj(x)
+            acts = module.act_fn(gate) * up  # (..., intermediate)
+            # Contribution of unit j to MLP output is acts[..., j] * down_proj.weight[:, j].
+            down_w = module.down_proj.weight.detach().float()
+            col_norm2 = down_w.pow(2).sum(dim=0)  # (intermediate,)
+            acts_f = acts.detach().float()
+            per_unit_act2 = acts_f.pow(2).sum(dim=tuple(range(acts_f.dim() - 1)))
+            stats["importance"] = stats.get("importance", 0) + (per_unit_act2 * col_norm2).cpu()
+            stats["tokens"] = stats.get("tokens", 0) + int(acts_f.numel() // acts_f.shape[-1])
+
+    return hook
+
+
+@torch.no_grad()
+def collect_mlp_importance(
+    model: nn.Module,
+    input_batches: Sequence[torch.Tensor],
+    name_filter: Optional[str] = None,
+    layer_indices: Optional[Iterable[int]] = None,
+) -> Dict[int, Dict[str, Any]]:
+    """Run calibration forwards with hooks on gated MLP modules and rank units.
+
+    Captures gate_proj and up_proj outputs (already computed by the model) and
+    computes each unit's mean squared output contribution using down_proj column
+    norms precomputed once per layer.
+    """
+    from .model_utils import forward_text_hidden
+
+    entries = find_mlp_modules(model, name_filter=name_filter)
+    if layer_indices is not None:
+        s = set(layer_indices)
+        entries = [e for e in entries if e[0] in s]
+    hooks = []
+    stats_by_idx: Dict[int, Dict[str, Any]] = {}
+    for idx, name, mlp in entries:
+        st: Dict[str, Any] = {}
+        stats_by_idx[idx] = st
+        col_norm2 = mlp.down_proj.weight.detach().float().pow(2).sum(dim=0).cpu()
+        tmp: Dict[str, torch.Tensor] = {}
+
+        def gate_hook(module, inputs, output, tmp=tmp):
+            tmp["g"] = output.detach()
+
+        def up_hook(module, inputs, output, tmp=tmp):
+            tmp["u"] = output.detach()
+
+        def mlp_hook(module, inputs, output, tmp=tmp, col=col_norm2, st=st):
+            g = tmp.pop("g", None)
+            u = tmp.pop("u", None)
+            if g is None or u is None:
+                return
+            acts = module.act_fn(g) * u
+            acts_f = acts.float()
+            per_unit = acts_f.pow(2).sum(dim=tuple(range(acts_f.dim() - 1)))
+            st["importance"] = st.get("importance", 0) + (per_unit.cpu() * col)
+            st["tokens"] = st.get("tokens", 0) + int(acts_f.numel() // acts_f.shape[-1])
+
+        hooks.append(mlp.gate_proj.register_forward_hook(gate_hook))
+        hooks.append(mlp.up_proj.register_forward_hook(up_hook))
+        hooks.append(mlp.register_forward_hook(mlp_hook))
+    try:
+        for batch in input_batches:
+            forward_text_hidden(model, batch)
+    finally:
+        for h in hooks:
+            h.remove()
+    result = {}
+    for idx, name, mlp in entries:
+        st = stats_by_idx[idx]
+        imp = st.get("importance")
+        if imp is None:
+            imp = torch.zeros(mlp.gate_proj.out_features)
+        result[idx] = {
+            "name": name,
+            "importance": imp.float().cpu(),
+            "tokens": st.get("tokens", 0),
+            "intermediate_size": int(mlp.gate_proj.out_features),
+        }
+    return result
+
+def prune_mlp_layer(mlp: nn.Module, keep_indices: Sequence[int]) -> Dict[str, Any]:
+    """Structured-prune the gated MLP to the selected intermediate units.
+
+    Slices gate_proj / up_proj rows and down_proj columns, removing exactly
+    3 * kept * hidden params (plus any biases) from the layer's dense storage.
+    """
+    keep = torch.as_tensor(sorted(int(i) for i in keep_indices), dtype=torch.long)
+    old_inter = int(mlp.gate_proj.out_features)
+    keep = keep.to(mlp.gate_proj.weight.device)
+    new_inter = int(keep.numel())
+    if new_inter < 1:
+        raise ValueError("must keep at least one MLP unit")
+
+    old_params = sum(p.numel() for p in mlp.parameters())
+    old_bytes = sum(p.numel() * p.element_size() for p in mlp.parameters())
+
+    gate = mlp.gate_proj
+    up = mlp.up_proj
+    down = mlp.down_proj
+    dt = gate.weight.dtype
+    dev = gate.weight.device
+
+    new_gate = nn.Linear(gate.in_features, new_inter, bias=gate.bias is not None, device=dev, dtype=dt)
+    new_up = nn.Linear(up.in_features, new_inter, bias=up.bias is not None, device=dev, dtype=dt)
+    new_down = nn.Linear(new_inter, down.out_features, bias=down.bias is not None, device=dev, dtype=dt)
+    with torch.no_grad():
+        new_gate.weight.copy_(gate.weight.index_select(0, keep))
+        if gate.bias is not None:
+            new_gate.bias.copy_(gate.bias.index_select(0, keep))
+        new_up.weight.copy_(up.weight.index_select(0, keep))
+        if up.bias is not None:
+            new_up.bias.copy_(up.bias.index_select(0, keep))
+        new_down.weight.copy_(down.weight.index_select(1, keep))
+        if down.bias is not None:
+            new_down.bias.copy_(down.bias)
+    mlp.gate_proj = new_gate
+    mlp.up_proj = new_up
+    mlp.down_proj = new_down
+    if hasattr(mlp, "intermediate_size"):
+        mlp.intermediate_size = new_inter
+
+    new_params = sum(p.numel() for p in mlp.parameters())
+    new_bytes = sum(p.numel() * p.element_size() for p in mlp.parameters())
+    return {
+        "old_intermediate": old_inter,
+        "new_intermediate": new_inter,
+        "removed_units": old_inter - new_inter,
+        "old_params": old_params,
+        "new_params": new_params,
+        "removed_params": old_params - new_params,
+        "old_bytes": old_bytes,
+        "new_bytes": new_bytes,
+        "keep_indices": keep.cpu().tolist(),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Activation-weighted low-rank SVD
+# ---------------------------------------------------------------------------
+
+
+@torch.no_grad()
+def collect_module_inputs(
+    model: nn.Module,
+    input_batches: Sequence[torch.Tensor],
+    module_names: Sequence[str],
+    max_tokens_per_module: int = 2048,
+    storage_dtype: torch.dtype = torch.float16,
+) -> Dict[str, torch.Tensor]:
+    """Collect a subsample of each target module's input activations on CPU."""
+    from .model_utils import forward_text_hidden
+
+    wanted = set(module_names)
+    samples: Dict[str, List[torch.Tensor]] = {n: [] for n in module_names}
+    counts: Dict[str, int] = {n: 0 for n in module_names}
+    n_batches = max(1, len(input_batches))
+
+    def make_hook(name):
+        def hook(module, inputs, output):
+            if not inputs:
+                return
+            x = inputs[0].detach()
+            if x.device.type == "meta":
+                return
+            flat = x.reshape(-1, x.shape[-1])
+            remaining = max_tokens_per_module - counts[name]
+            if remaining <= 0:
+                return
+            # Per-batch quota so sampled tokens cover all calibration batches.
+            quota = max(1, math.ceil(max_tokens_per_module / n_batches))
+            take = min(remaining, quota, flat.shape[0])
+            if take < flat.shape[0]:
+                idx = torch.linspace(0, flat.shape[0] - 1, steps=take, device=flat.device).long()
+                flat = flat.index_select(0, idx)
+            samples[name].append(flat.to(device="cpu", dtype=storage_dtype))
+            counts[name] += int(flat.shape[0])
+
+        return hook
+
+    handles = []
+    for name in module_names:
+        mod = get_module_by_name(model, name)
+        handles.append(mod.register_forward_hook(make_hook(name)))
+    try:
+        for batch in input_batches:
+            forward_text_hidden(model, batch)
+            if all(counts[n] >= max_tokens_per_module for n in module_names):
+                break
+    finally:
+        for h in handles:
+            h.remove()
+    result = {}
+    for n in module_names:
+        if samples[n]:
+            result[n] = torch.cat(samples[n], dim=0)
+        else:
+            result[n] = torch.zeros((0, get_module_by_name(model, n).in_features), dtype=storage_dtype)
+    return result
+
+
+@torch.no_grad()
+def factorize_linear_activation_weighted(
+    linear: nn.Linear,
+    activations: torch.Tensor,
+    rank: int,
+    ridge: float = 1e-4,
+    compute_device: Optional[torch.device] = None,
+) -> Dict[str, Any]:
+    """Activation-weighted SVD: minimize ||(W - BA) L||_F with C = X^T X = L L^T.
+
+    Returns factor tensors ready for FactorizedLinear and honest error metrics
+    (both float32 and after casting back to the original dtype).
+    """
+    dev = compute_device or activations.device
+    W = linear.weight.detach().float().to(dev)
+    X = activations.detach().float().to(dev)
+    out_f, in_f = W.shape
+    n = X.shape[0]
+    if n < 1:
+        raise ValueError("no activation samples available")
+    C = (X.t() @ X) / float(n)
+    tau = float(torch.trace(C).item()) / max(1, in_f)
+    jitter = max(ridge * tau, 1e-10)
+    eye = torch.eye(in_f, dtype=torch.float32, device=dev)
+    L = None
+    for _ in range(5):
+        try:
+            L = torch.linalg.cholesky(C + jitter * eye)
+            break
+        except RuntimeError:
+            jitter *= 10.0
+    if L is None:
+        raise RuntimeError("failed to factorize activation covariance")
+
+    G = W @ L  # (out, in)
+    U, S, Vh = torch.linalg.svd(G, full_matrices=False)
+    r = int(min(rank, U.shape[1], out_f, in_f))
+    if r < 1:
+        raise ValueError("rank must be >= 1")
+    U_r = U[:, :r]
+    S_r = S[:r]
+    Vh_r = Vh[:r]
+    B = U_r * S_r.unsqueeze(0)  # (out, r)
+    # A = S_r Vh_r L^{-1} folded into B = U_r S_r, so A = Vh_r L^{-1}
+    X_sol = torch.linalg.solve_triangular(L.transpose(0, 1), Vh_r.transpose(0, 1), upper=True)
+    A = X_sol.transpose(0, 1)  # (r, in)
+
+    orig_dtype = linear.weight.dtype
+    A_cast = A.to(dtype=orig_dtype)
+    B_cast = B.to(dtype=orig_dtype)
+    W_hat_fp32 = B @ A
+    W_hat_cast = B_cast.float() @ A_cast.float()
+
+    def rel(x, y):
+        return float((x - y).pow(2).sum().sqrt() / (y.pow(2).sum().sqrt() + 1e-12))
+
+    rel_frob_fp32 = rel(W_hat_fp32, W)
+    rel_frob_cast = rel(W_hat_cast, W)
+    # Activation-weighted output error on the calibration sample.
+    out_err = (W_hat_cast @ X.t()) - (W @ X.t())
+    ref_out = W @ X.t()
+    rel_out_weighted = float(
+        out_err.pow(2).sum().sqrt() / (ref_out.pow(2).sum().sqrt() + 1e-12)
+    )
+    energy = float(S_r.pow(2).sum() / (S.pow(2).sum() + 1e-12))
+    return {
+        "weight_a": A_cast.contiguous(),
+        "weight_b": B_cast.contiguous(),
+        "rank": r,
+        "in_features": in_f,
+        "out_features": out_f,
+        "rel_frob_error_fp32": rel_frob_fp32,
+        "rel_frob_error_cast": rel_frob_cast,
+        "rel_output_error_weighted": rel_out_weighted,
+        "energy_captured": energy,
+        "old_params": int(W.numel() + (linear.bias.numel() if linear.bias is not None else 0)),
+        "new_params": int(A.numel() + B.numel() + (linear.bias.numel() if linear.bias is not None else 0)),
+    }
+
+
+def replace_linear_with_factorized(linear: nn.Linear, info: Dict[str, Any]) -> FactorizedLinear:
+    mod = FactorizedLinear(
+        info["in_features"],
+        info["out_features"],
+        info["rank"],
+        bias=linear.bias is not None,
+        dtype=linear.weight.dtype,
+        device=linear.weight.device,
+    )
+    with torch.no_grad():
+        mod.weight_a.copy_(info["weight_a"])
+        mod.weight_b.copy_(info["weight_b"])
+        if linear.bias is not None:
+            mod.bias.copy_(linear.bias.detach())
+    return mod
+
+
+# ---------------------------------------------------------------------------
+# Weight sparsification
+# ---------------------------------------------------------------------------
+
+
+@torch.no_grad()
+def sparsify_linear(
+    linear: nn.Linear,
+    sparsity: float,
+    per_row: bool = False,
+    mode: str = "compact",
+) -> Dict[str, Any]:
+    """Sparsify a linear by magnitude top-k.
+
+    mode='compact' returns a SparseLinear storing only values + indices;
+    mode='dense' zeros the dense weight in place (no byte savings, honest label).
+    """
+    sparsity = float(max(0.0, min(1.0, sparsity)))
+    W = linear.weight.detach()
+    out_f, in_f = W.shape
+    flat = W.reshape(-1)
+    if per_row:
+        keep_per_row = max(1, int(math.ceil((1.0 - sparsity) * in_f)))
+        abs_w = W.abs()
+        idx = torch.topk(abs_w, k=keep_per_row, dim=1).indices
+        keep_flat = (idx + torch.arange(out_f, device=W.device).unsqueeze(1) * in_f).reshape(-1)
+    else:
+        n_keep = max(1, int(math.ceil((1.0 - sparsity) * flat.numel())))
+        if n_keep >= flat.numel():
+            keep_flat = torch.arange(flat.numel(), device=W.device)
+        else:
+            keep_flat = torch.topk(flat.abs(), k=n_keep, largest=True, sorted=False).indices
+    keep_flat = keep_flat.sort().values
+    nnz = int(keep_flat.numel())
+    old_params = W.numel() + (linear.bias.numel() if linear.bias is not None else 0)
+    old_bytes = sum(t.numel() * t.element_size() for t in [W] + ([linear.bias] if linear.bias is not None else []))
+    info: Dict[str, Any] = {
+        "in_features": in_f,
+        "out_features": out_f,
+        "sparsity": sparsity,
+        "nnz": nnz,
+        "density": nnz / float(flat.numel()),
+        "mode": mode,
+        "old_params": int(old_params),
+        "old_bytes": int(old_bytes),
+    }
+    if mode == "dense":
+        mask = torch.zeros_like(flat, dtype=torch.bool)
+        mask[keep_flat] = True
+        new_w = torch.where(mask.view_as(W), W, torch.zeros_like(W))
+        linear.weight.copy_(new_w)
+        info.update({
+            "new_params": int(old_params),
+            "new_bytes": int(old_bytes),
+            "stored_params": int(old_params),
+            "stored_bytes": int(old_bytes),
+            "integer_bytes": 0,
+            "rel_frob_error": float((new_w - W).pow(2).sum().sqrt() / (W.pow(2).sum().sqrt() + 1e-12)),
+            "module": linear,
+        })
+        return info
+
+    vals = flat.index_select(0, keep_flat).contiguous()
+    mod = SparseLinear(
+        in_f,
+        out_f,
+        nnz,
+        bias=linear.bias is not None,
+        dtype=linear.weight.dtype,
+        device=linear.weight.device,
+    )
+    with torch.no_grad():
+        mod.values.copy_(vals)
+        mod.indices.copy_(keep_flat.to(mod.indices.dtype))
+        if linear.bias is not None:
+            mod.bias.copy_(linear.bias.detach())
+    W_hat = mod.dense_weight().detach()
+    st = mod.storage_stats()
+    info.update({
+        "new_params": int(st["stored_params"]),
+        "new_bytes": int(st["stored_bytes"]),
+        "stored_params": int(st["stored_params"]),
+        "stored_bytes": int(st["stored_bytes"]),
+        "integer_bytes": int(st["integer_bytes"]),
+        "rel_frob_error": float((W_hat - W).pow(2).sum().sqrt() / (W.pow(2).sum().sqrt() + 1e-12)),
+        "module": mod,
+    })
+    return info
+
+
+@torch.no_grad()
+def quantize_linear_int8(linear: nn.Linear) -> Dict[str, Any]:
+    W = linear.weight.detach().float()
+    out_f, in_f = W.shape
+    max_abs = W.abs().amax(dim=1).clamp_min(1e-8)
+    scales = (max_abs / 127.0).to(torch.float16)
+    q = torch.round(W / scales.float().unsqueeze(1)).clamp(-127, 127).to(torch.int8)
+    mod = Int8Linear(in_f, out_f, bias=linear.bias is not None, dtype=linear.weight.dtype, device=linear.weight.device)
+    with torch.no_grad():
+        mod.qweight.copy_(q)
+        mod.scales.copy_(scales)
+        if linear.bias is not None:
+            mod.bias.copy_(linear.bias.detach())
+    W_hat = mod.dense_weight().detach().float()
+    st = mod.storage_stats()
+    old_bytes = W.numel() * linear.weight.element_size()
+    return {
+        "in_features": in_f,
+        "out_features": out_f,
+        "old_params": int(W.numel()),
+        "new_params": int(st["stored_params"]),
+        "old_bytes": int(old_bytes),
+        "new_bytes": int(st["stored_bytes"]),
+        "stored_params": int(st["stored_params"]),
+        "stored_bytes": int(st["stored_bytes"]),
+        "rel_frob_error": float((W_hat - W).pow(2).sum().sqrt() / (W.pow(2).sum().sqrt() + 1e-12)),
+        "module": mod,
+        "stats": st,
+    }
+
+
+
+@torch.no_grad()
+def quantize_linear_int8_group(linear: nn.Linear, group_size: int = 128, mse_search: bool = False) -> Dict[str, Any]:
+    W = linear.weight.detach().float()
+    out_f, in_f = W.shape
+    if in_f % group_size != 0:
+        raise ValueError(f"group_size={group_size} does not divide in_features={in_f}")
+    ng = in_f // group_size
+    Wg = W.reshape(out_f, ng, group_size)
+    max_abs = Wg.abs().amax(dim=2).clamp_min(1e-8)
+    scales_f = max_abs / 127.0
+    if mse_search:
+        # Cheap per-group scale multiplier search over clipping factors.
+        best_scales = scales_f.clone()
+        best_err = torch.full_like(scales_f, float("inf"))
+        for factor in (0.70, 0.78, 0.86, 0.92, 0.96, 1.0):
+            s = (scales_f * factor).clamp_min(1e-8)
+            q = torch.round(Wg / s.unsqueeze(2)).clamp(-127, 127)
+            err = (q * s.unsqueeze(2) - Wg).pow(2).sum(dim=2)
+            better = err < best_err
+            best_err = torch.where(better, err, best_err)
+            best_scales = torch.where(better, s, best_scales)
+        scales_f = best_scales
+    q = torch.round(Wg / scales_f.unsqueeze(2)).clamp(-127, 127).to(torch.int8)
+    scales = scales_f.to(torch.float16)
+    mod = GroupInt8Linear(in_f, out_f, group_size, bias=linear.bias is not None,
+                          dtype=linear.weight.dtype, device=linear.weight.device)
+    with torch.no_grad():
+        mod.qweight.copy_(q.reshape(out_f, in_f))
+        mod.scales.copy_(scales)
+        if linear.bias is not None:
+            mod.bias.copy_(linear.bias.detach())
+    W_hat = mod.dense_weight().detach().float()
+    st = mod.storage_stats()
+    old_bytes = W.numel() * linear.weight.element_size()
+    return {
+        "in_features": in_f,
+        "out_features": out_f,
+        "group_size": int(group_size),
+        "old_params": int(W.numel()),
+        "new_params": int(st["stored_params"]),
+        "old_bytes": int(old_bytes),
+        "new_bytes": int(st["stored_bytes"]),
+        "stored_params": int(st["stored_params"]),
+        "stored_bytes": int(st["stored_bytes"]),
+        "rel_frob_error": float((W_hat - W).pow(2).sum().sqrt() / (W.pow(2).sum().sqrt() + 1e-12)),
+        "module": mod,
+        "stats": st,
+    }
+
+# ---------------------------------------------------------------------------
+# Bounded hidden-state distillation / recovery
+# ---------------------------------------------------------------------------
+
+
+def distill_recover(
+    model: nn.Module,
+    input_batches: Sequence[torch.Tensor],
+    teacher_targets: Dict[int, Sequence[torch.Tensor]],
+    target_layer_indices: Sequence[int],
+    steps: int = 10,
+    lr: float = 1e-4,
+    trainable: str = "custom",
+    time_limit_s: Optional[float] = None,
+    grad_clip: float = 1.0,
+    seed: int = 0,
+) -> Dict[str, Any]:
+    """Short activation-matching recovery on calibration data.
+
+    Minimizes MSE between student and teacher hidden states at selected decoder
+    layers. Only compressed-module parameters are trainable by default.
+    """
+    from .model_utils import forward_text_hidden
+
+    if not input_batches:
+        return {"skipped": True, "reason": "no input batches"}
+    torch.manual_seed(seed)
+    layers = find_decoder_layers(model)
+    layer_map = {idx: mod for idx, _, mod in layers}
+
+    # Normalize teacher targets to dict idx -> list[tensor] of length len(batches)
+    norm_targets: Dict[int, List[torch.Tensor]] = {}
+    for idx in target_layer_indices:
+        if idx not in layer_map:
+            continue
+        t = teacher_targets.get(idx) if isinstance(teacher_targets, dict) else None
+        if t is None:
+            continue
+        if isinstance(t, torch.Tensor):
+            t = [t]
+        t = list(t)
+        if len(t) == 1 and len(input_batches) > 1:
+            t = t * len(input_batches)
+        norm_targets[idx] = t
+    target_layer_indices = [i for i in target_layer_indices if i in norm_targets]
+    if not target_layer_indices:
+        return {"skipped": True, "reason": "no teacher targets for requested layers"}
+
+    # Freeze everything, then enable configured trainables.
+    all_params = list(model.parameters())
+    for p in all_params:
+        p.requires_grad_(False)
+    trainable_params: List[nn.Parameter] = []
+    if trainable == "all":
+        trainable_params = [p for p in all_params if p.is_floating_point()]
+        for p in trainable_params:
+            p.requires_grad_(True)
+    elif trainable == "custom":
+        for mod in model.modules():
+            if isinstance(mod, CUSTOM_MODULE_TYPES):
+                for p in mod.parameters():
+                    if p.is_floating_point():
+                        p.requires_grad_(True)
+                        trainable_params.append(p)
+            if isinstance(mod, (SparseLinear, VQLinear, Int8Linear, FactorizedLinear)):
+                if hasattr(mod, "invalidate_cache"):
+                    mod.invalidate_cache()
+    else:
+        rx = re.compile(trainable)
+        for name, p in model.named_parameters():
+            if rx.search(name) and p.is_floating_point():
+                p.requires_grad_(True)
+                trainable_params.append(p)
+    if not trainable_params:
+        return {"skipped": True, "reason": "no trainable parameters selected"}
+
+    was_training = model.training
+    model.eval()
+    opt = torch.optim.AdamW(trainable_params, lr=lr, weight_decay=0.0)
+    t0 = time.time()
+    loss_history: List[float] = []
+    captured: Dict[int, torch.Tensor] = {}
+    handles = []
+    for idx in target_layer_indices:
+        layer = layer_map[idx]
+
+        def make_hook(i):
+            def hook(module, inputs, output):
+                o = output[0] if isinstance(output, (tuple, list)) else output
+                captured[i] = o
+            return hook
+
+        handles.append(layer.register_forward_hook(make_hook(idx)))
+    try:
+        for step in range(int(steps)):
+            if time_limit_s is not None and (time.time() - t0) > time_limit_s:
+                break
+            batch = input_batches[step % len(input_batches)].to(
+                next(get_text_model(model).embed_tokens.parameters()).device
+            )
+            captured.clear()
+            opt.zero_grad(set_to_none=True)
+            hidden = forward_text_hidden(model, batch)
+            loss = hidden.new_zeros(())
+            n_terms = 0
+            for idx in target_layer_indices:
+                if idx not in captured:
+                    continue
+                tgt = norm_targets[idx][step % len(norm_targets[idx])]
+                pred = captured[idx]
+                tgt = tgt.to(device=pred.device, dtype=torch.float32)
+                diff = pred.float() - tgt
+                loss = loss + diff.pow(2).mean().to(device=hidden.device)
+                n_terms += 1
+            if n_terms == 0:
+                break
+            loss = loss / n_terms
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(trainable_params, grad_clip)
+            opt.step()
+            loss_history.append(float(loss.detach().cpu()))
+            for mod in model.modules():
+                if hasattr(mod, "invalidate_cache"):
+                    mod.invalidate_cache()
+    finally:
+        for h in handles:
+            h.remove()
+        model.train(was_training)
+    return {
+        "steps_run": len(loss_history),
+        "initial_loss": loss_history[0] if loss_history else None,
+        "final_loss": loss_history[-1] if loss_history else None,
+        "loss_history": loss_history,
+        "target_layers": list(target_layer_indices),
+        "trainable_params": int(sum(p.numel() for p in trainable_params)),
+        "lr": lr,
+        "trainable_mode": trainable,
+        "elapsed_s": time.time() - t0,
+    }

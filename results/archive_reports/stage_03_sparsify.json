@@ -1,0 +1,159 @@
+{
+  "stage_index": 3,
+  "stage": "sparsify",
+  "config": {
+    "sparsity": 0.8,
+    "max_modules": 4,
+    "min_dim": 256,
+    "mode": "compact"
+  },
+  "stage_report": {
+    "stage": "sparsify",
+    "config": {
+      "sparsity": 0.8,
+      "max_modules": 4,
+      "min_dim": 256,
+      "mode": "compact"
+    },
+    "modules": [
+      {
+        "in_features": 8755,
+        "out_features": 2560,
+        "sparsity": 0.8,
+        "nnz": 4482560,
+        "density": 0.2,
+        "mode": "compact",
+        "old_params": 22412800,
+        "old_bytes": 44825600,
+        "new_params": 4482560,
+        "new_bytes": 26895360,
+        "stored_params": 4482560,
+        "stored_bytes": 26895360,
+        "integer_bytes": 17930240,
+        "rel_frob_error": 0.5859375,
+        "name": "model.language_model.layers.0.mlp.down_proj",
+        "skipped": false
+      },
+      {
+        "in_features": 2560,
+        "out_features": 8755,
+        "sparsity": 0.8,
+        "nnz": 4482560,
+        "density": 0.2,
+        "mode": "compact",
+        "old_params": 22412800,
+        "old_bytes": 44825600,
+        "new_params": 4482560,
+        "new_bytes": 26895360,
+        "stored_params": 4482560,
+        "stored_bytes": 26895360,
+        "integer_bytes": 17930240,
+        "rel_frob_error": 0.5859375,
+        "name": "model.language_model.layers.0.mlp.gate_proj",
+        "skipped": false
+      },
+      {
+        "in_features": 2560,
+        "out_features": 8755,
+        "sparsity": 0.8,
+        "nnz": 4482560,
+        "density": 0.2,
+        "mode": "compact",
+        "old_params": 22412800,
+        "old_bytes": 44825600,
+        "new_params": 4482560,
+        "new_bytes": 26895360,
+        "stored_params": 4482560,
+        "stored_bytes": 26895360,
+        "integer_bytes": 17930240,
+        "rel_frob_error": 0.5859375,
+        "name": "model.language_model.layers.0.mlp.up_proj",
+        "skipped": false
+      },
+      {
+        "in_features": 2560,
+        "out_features": 8755,
+        "sparsity": 0.8,
+        "nnz": 4482560,
+        "density": 0.2,
+        "mode": "compact",
+        "old_params": 22412800,
+        "old_bytes": 44825600,
+        "new_params": 4482560,
+        "new_bytes": 26895360,
+        "stored_params": 4482560,
+        "stored_bytes": 26895360,
+        "integer_bytes": 17930240,
+        "rel_frob_error": 0.5859375,
+        "name": "model.language_model.layers.1.mlp.gate_proj",
+        "skipped": false
+      }
+    ],
+    "sparsified_modules": 4,
+    "total_old_params": 89651200,
+    "total_new_stored_params": 17930240,
+    "total_old_bytes": 179302400,
+    "total_new_bytes": 107581440,
+    "byte_ratio_this_stage": 0.6,
+    "mean_rel_frob_error": 0.5859375,
+    "mode": "compact",
+    "honesty_note": "compact mode stores values+int32 indices and counts index bytes; dense mode zeros weights in place and does NOT reduce stored bytes.",
+    "elapsed_s": 0.03428530693054199
+  },
+  "accounting": {
+    "stored_params": 4274557440,
+    "stored_bytes": 8620835840,
+    "generic_params": 4168546816,
+    "generic_bytes": 8337093632,
+    "custom_params": 106010624,
+    "custom_bytes": 283742208,
+    "code_integer_elements": 17930240,
+    "code_integer_bytes": 71720960,
+    "custom_module_counts": {
+      "factorized": 8,
+      "sparse_compact": 4
+    },
+    "dtype_param_elements": {
+      "torch.bfloat16": 4168546816
+    }
+  },
+  "accounting_summary": {
+    "baseline_params": 4539265536,
+    "baseline_bytes": 9078531072,
+    "current_params": 4274557440,
+    "current_bytes": 8620835840,
+    "param_ratio": 0.9416848179731603,
+    "byte_ratio": 0.9495848801562597,
+    "param_reduction_pct": 5.831518202683972,
+    "byte_reduction_pct": 5.041511984374026,
+    "bits_per_original_param": 15.193358082500156,
+    "bits_per_stored_item": 16.13422855770538,
+    "code_integer_bytes": 71720960,
+    "custom_module_counts": {
+      "factorized": 8,
+      "sparse_compact": 4
+    }
+  },
+  "calibration_loss_proxy": null,
+  "baseline_calibration_loss_proxy": null,
+  "cuda_memory": {
+    "available": true,
+    "devices": [
+      {
+        "index": 0,
+        "name": "NVIDIA GeForce RTX 3090",
+        "total_bytes": 25351356416,
+        "free_bytes": 14673575936,
+        "allocated_bytes": 8629385728,
+        "reserved_bytes": 10320084992,
+        "max_allocated_bytes": 10035163648
+      }
+    ]
+  },
+  "wall_elapsed_s": 0.043349266052246094,
+  "fidelity": {
+    "mmlu_pro": {
+      "accuracy": 0.36
+    }
+  }
+}

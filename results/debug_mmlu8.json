@@ -1,0 +1,163 @@
+{
+  "metadata": {
+    "model": "models/Qwen3.5-4B",
+    "benchmarks": [
+      "mmlu_pro"
+    ],
+    "limit": 8,
+    "data_dir": "/workspace/qwen_compression/data",
+    "seed": 42,
+    "max_new_tokens": 384,
+    "batch_size": 8,
+    "device": "cuda:0",
+    "dtype": "bfloat16",
+    "enable_thinking": false,
+    "greedy_decoding": true,
+    "model_load_time_sec": 7.6924418329726905,
+    "generated_tokens_estimate": 16,
+    "generation_time_sec": 1.7310811320785433,
+    "tokens_per_sec": 9.242778806553384,
+    "peak_vram_gb": 10.073285579681396,
+    "vram_allocated_gb": 8.557730197906494,
+    "timestamp": "2026-12-30T16:44:58.466679+00:00"
+  },
+  "results": {
+    "mmlu_pro": {
+      "benchmark": "mmlu_pro",
+      "count": 8,
+      "accuracy": 1.0,
+      "by_category": {
+        "biology": {
+          "count": 8,
+          "accuracy": 1.0
+        }
+      },
+      "records": [
+        {
+          "benchmark": "mmlu_pro",
+          "question_id": 2830,
+          "category": "biology",
+          "task": null,
+          "prompt": "<|im_start|>user\nA male bacterium conjugates with a female bacterium. After conjugation, the female becomes a male. Account for this \"sexchange\".\n\nOptions:\nA. The female bacterium becomes a male as a result of nutrient deficiency\nB. The female becomes a male by receiving one copy of the F factor\nC. The female bacterium becomes a male through the process of osmosis\nD. The female bacterium becomes a male through gene mutation\nE. The female bacterium becomes a male after receiving multiple copies of non-F factor genes\nF. The female bacterium becomes a male through binary fission\nG. The female bacterium becomes a male by incorporating a plasmid unrelated to the F factor\nH. The female bacterium becomes a male after exposure to antibiotics\nI. The female bacterium becomes a male due to a viral infection\nJ. The female bacterium becomes a male due to environmental factors\n\nRespond with ONLY the single letter of the correct option (A-J), with no explanation or extra text.<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n",
+          "response": "B",
+          "score": 1.0,
+          "correct": true,
+          "parsed": {
+            "parsed_answer": "B",
+            "ground_truth": "B"
+          }
+        },
+        {
+          "benchmark": "mmlu_pro",
+          "question_id": 2910,
+          "category": "biology",
+          "task": null,
+          "prompt": "<|im_start|>user\nHow can radioactive isotopes be used in biological research such as tracing the pathways of compounds synthesized in the living cell?\n\nOptions:\nA. Labeling substance with radioactive isotopes is a powerful method for studying specific metabolic pathways, as well as being applicable to many other areas of biological research.\nB. Radioactive isotopes are used for improving the flavor and texture of food products.\nC. Radioactive isotopes are used to stimulate the immune system in organisms.\nD. Radioactive isotopes are used to increase the oxygen-carrying capacity of blood.\nE. Radioactive isotopes are used to enhance the growth of agricultural crops.\nF. Radioactive isotopes are used as a direct nutrient supplement in animal diets.\nG. Radioactive isotopes are primarily used to create glow-in-the-dark materials for scientific equipment.\nH. Radioactive isotopes are used to provide energy for spacecrafts.\nI. Radioactive isotopes are used to kill cancer cells.\nJ. Radioactive isotopes are used for dating archaeological samples.\n\nRespond with ONLY the single letter of the correct option (A-J), with no explanation or extra text.<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n",
+          "response": "A",
+          "score": 1.0,
+          "correct": true,
+          "parsed": {
+            "parsed_answer": "A",
+            "ground_truth": "A"
+          }
+        },
+        {
+          "benchmark": "mmlu_pro",
+          "question_id": 2920,
+          "category": "biology",
+          "task": null,
+          "prompt": "<|im_start|>user\nWhich of the following would most likely describe the fate of a vesicle formed as a result of phagocytosis?\n\nOptions:\nA. The vesicle remains intact and floats freely in the cytoplasm.\nB. The vesicle merges with a Golgi apparatus.\nC. The vesicle merges with a mitochondrion.\nD. The vesicle fuses with the cell membrane and its contents are expelled out of the cell.\nE. The vesicle breaks down on its own without merging with any other organelle.\nF. The vesicle merges with a lysosome.\nG. The vesicle releases its contents to the cytoplasm to be digested.\nH. The vesicle is absorbed by the endoplasmic reticulum.\nI. The vesicle is shuttled to the nucleus, and its contents become part of the nucleolus.\nJ. The vesicle merges with a peroxisome.\n\nRespond with ONLY the single letter of the correct option (A-J), with no explanation or extra text.<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n",
+          "response": "F",
+          "score": 1.0,
+          "correct": true,
+          "parsed": {
+            "parsed_answer": "F",
+            "ground_truth": "F"
+          }
+        },
+        {
+          "benchmark": "mmlu_pro",
+          "question_id": 2948,
+          "category": "biology",
+          "task": null,
+          "prompt": "<|im_start|>user\nWhat is differential reproduction? What factors bring about differential reproduction?\n\nOptions:\nA. Differential reproduction is the result of equal survival rates for all genotypes within a population\nB. Differential reproduction is driven exclusively by the presence of predators in an ecosystem\nC. Differential reproduction occurs when certain traits prevent any mating from happening\nD. Differential reproduction is when genetic mutations are the only factor influencing which offspring survive\nE. Differential reproduction is purely based on random mating\nF. Differential reproduction is determined solely by the environmental temperature during breeding seasons\nG. Differential reproduction is related to the physical strength of the species\nH. Differential reproduction is when all offsprings have the same genotype\nI. Differential reproduction occurs when the percentage of viable offspring carrying a certain genotype cannot be accounted for by purely random mating. It results from nonrandom mating, differential fecundity, or differences in zygote viability or offspring fertility.\nJ. Differential reproduction occurs when all offspring inherit traits randomly, regardless of parental genotypes\n\nRespond with ONLY the single letter of the correct option (A-J), with no explanation or extra text.<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n",
+          "response": "I",
+          "score": 1.0,
+          "correct": true,
+          "parsed": {
+            "parsed_answer": "I",
+            "ground_truth": "I"
+          }
+        },
+        {
+          "benchmark": "mmlu_pro",
+          "question_id": 3034,
+          "category": "biology",
+          "task": null,
+          "prompt": "<|im_start|>user\nWhy does milk \\textquotedblleftspoil\\textquotedblright when kept in a refrigerator?\n\nOptions:\nA. Enzymatic reactions with oxygen\nB. Lactose crystallization\nC. Loss of refrigeration power over time\nD. mesophiles\nE. Natural separation of milk components without bacterial influence\nF. Acidification from exposure to light\nG. psychrophilic bacteria\nH. thermophiles\nI. chemical reactions\nJ. Contamination from other food items\n\nRespond with ONLY the single letter of the correct option (A-J), with no explanation or extra text.<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n",
+          "response": "G",
+          "score": 1.0,
+          "correct": true,
+          "parsed": {
+            "parsed_answer": "G",
+            "ground_truth": "G"
+          }
+        },
+        {
+          "benchmark": "mmlu_pro",
+          "question_id": 3056,
+          "category": "biology",
+          "task": null,
+          "prompt": "<|im_start|>user\nA scientist carries out a cross between two guinea pigs, both of which have black coats. Black hair coat is dominant over white hair coat. Three quarters of the offspring have black coats, and one quarter have white coats. The genotypes of the parents were most likely\n\nOptions:\nA. Bb × Bb\nB. BB × BB and Bb × bb\nC. bb × Bb\nD. bb × bb\nE. bb × BB\nF. Bb × bb\nG. Bb × BB\nH. BB × Bb\nI. BB × bb\nJ. BB × BB\n\nRespond with ONLY the single letter of the correct option (A-J), with no explanation or extra text.<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n",
+          "response": "A",
+          "score": 1.0,
+          "correct": true,
+          "parsed": {
+            "parsed_answer": "A",
+            "ground_truth": "A"
+          }
+        },
+        {
+          "benchmark": "mmlu_pro",
+          "question_id": 3087,
+          "category": "biology",
+          "task": null,
+          "prompt": "<|im_start|>user\nContrast the meanings of the terms \"gene pool\" and \"genotype\\textquotedblright.\n\nOptions:\nA. A gene pool is the genetic makeup present in the environment, while a genotype is the genetic makeup that an organism inherits from its parents.\nB. A gene pool is the set of all genes within a single organism, while a genotype refers to the genetic variations among different populations.\nC. A gene pool is the genetic constitution of an individual, while a genotype is the total genetic information in a population.\nD. A gene pool is the collection of genes that predict an organism's phenotype, while a genotype is the combination of alleles that an organism possesses for a single trait.\nE. A genotype is the unique genetic code found within a cell, while a gene pool encompasses the various genotypes that interact within an ecosystem.\nF. Genotype refers to the breeding potential of a population, while a gene pool is the set of all possible genes that can be passed down through reproduction.\nG. A gene pool and genotype both refer to the genetic constitution of an individual.\nH. A gene pool and genotype both refer to the total genetic information in a population.\nI. A gene pool is the total genetic information in a population, while a genotype is the genetic constitution of an individual.\nJ. A gene pool refers to a collection of physical traits in a population, while a genotype is the specific genetic makeup responsible for one particular trait.\n\nRespond with ONLY the single letter of the correct option (A-J), with no explanation or extra text.<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n",
+          "response": "I",
+          "score": 1.0,
+          "correct": true,
+          "parsed": {
+            "parsed_answer": "I",
+            "ground_truth": "I"
+          }
+        },
+        {
+          "benchmark": "mmlu_pro",
+          "question_id": 3463,
+          "category": "biology",
+          "task": null,
+          "prompt": "<|im_start|>user\nThe checkered pattern of pigeons is controlled by a dominant gene C; plain color is determined by the recessive allele c. Red color is controlled by a dominant gene B, and brown color by the recessive allele b. Complete aPunnett square for adihybridcross involving a homozygous checkered red bird and a plain brown bird. For this cross, show the expected phenotypes, genotypes, genotypic frequencies and phenotypic ratios for the F_2 generation. P: CCBB × ccbb Gametes: (CB) (cb) F_1 × F_1 CcBb × CcBb Gametes (CB) (Cb) (cB) (cb) (CB) CCBB CCBb CcBB CcBb (Cb) CCBb CCbb CcBb Ccbb (cB) CcBB CcBb ccBB ccBb (cb) CcBb Ccbb ccBb Ccbb\n\nOptions:\nA. Phenotypic ratio: checkered red 6, checkered brown 2, plain red 6, plain brown 2\nB. Phenotypic ratio: checkered red 8, checkered brown 4, plain red 0, plain brown 4\nC. Phenotypic ratio: checkered red 9, checkered brown 3, plain red 3, plain brown 1\nD. Phenotypic ratio: checkered red 1, checkered brown 3, plain red 9, plain brown 3\nE. Phenotypic ratio: checkered red 3, checkered brown 9, plain red 1, plain brown 3\nF. Phenotypic ratio: checkered red 4, checkered brown 4, plain red 4, plain brown 4\nG. Phenotypic ratio: checkered red 12, checkered brown 2, plain red 2, plain brown 0\nH. Phenotypic ratio: checkered red 5, checkered brown 3, plain red 2, plain brown 6\nI. Phenotypic ratio: checkered red 7, checkered brown 5, plain red 1, plain brown 3\nJ. Phenotypic ratio: checkered red 2, checkered brown 6, plain red 3, plain brown 1\n\nRespond with ONLY the single letter of the correct option (A-J), with no explanation or extra text.<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n",
+          "response": "C",
+          "score": 1.0,
+          "correct": true,
+          "parsed": {
+            "parsed_answer": "C",
+            "ground_truth": "C"
+          }
+        }
+      ],
+      "timing": {
+        "total_time_sec": 1.7817284611519426,
+        "generation_time_sec": 1.7310811320785433,
+        "generated_tokens_estimate": 16,
+        "tokens_per_sec": 9.242778806553384
+      }
+    }
+  },
+  "overall": {
+    "mmlu_pro": {
+      "count": 8,
+      "accuracy": 1.0
+    }
+  }
+}

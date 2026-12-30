@@ -1,0 +1,763 @@
+{
+  "out_dir": "results/compressed_4b_lrvq",
+  "checkpoint_dir": "results/compressed_4b_lrvq/checkpoint",
+  "stages": [
+    {
+      "stage": "lowrank_svd",
+      "config": {
+        "rank": 1024,
+        "max_modules": 8,
+        "max_tokens": 1024,
+        "min_dim": 256
+      }
+    },
+    {
+      "stage": "vq",
+      "config": {
+        "K": 512,
+        "G": 16,
+        "iters": 8,
+        "max_matrices": 8,
+        "min_dim": 256
+      }
+    }
+  ],
+  "baseline_accounting": {
+    "stored_params": 4539265536,
+    "stored_bytes": 9078531072,
+    "generic_params": 4539265536,
+    "generic_bytes": 9078531072,
+    "custom_params": 0,
+    "custom_bytes": 0,
+    "code_integer_elements": 0,
+    "code_integer_bytes": 0,
+    "custom_module_counts": {},
+    "dtype_param_elements": {
+      "torch.bfloat16": 4539265536
+    }
+  },
+  "final_accounting": {
+    "stored_params": 4312838656,
+    "stored_bytes": 8688591872,
+    "generic_params": 4203721216,
+    "generic_bytes": 8407442432,
+    "custom_params": 109117440,
+    "custom_bytes": 281149440,
+    "code_integer_elements": 20971520,
+    "code_integer_bytes": 104857600,
+    "custom_module_counts": {
+      "factorized": 8,
+      "vq_permutation": 8
+    },
+    "dtype_param_elements": {
+      "torch.bfloat16": 4203721216
+    }
+  },
+  "final_accounting_summary": {
+    "baseline_params": 4539265536,
+    "baseline_bytes": 9078531072,
+    "current_params": 4312838656,
+    "current_bytes": 8688591872,
+    "param_ratio": 0.9501181681916923,
+    "byte_ratio": 0.9570482056064499,
+    "param_reduction_pct": 4.988183180830774,
+    "byte_reduction_pct": 4.295179439355012,
+    "bits_per_original_param": 15.312771289703198,
+    "bits_per_stored_item": 16.116701903350776,
+    "code_integer_bytes": 104857600,
+    "custom_module_counts": {
+      "factorized": 8,
+      "vq_permutation": 8
+    }
+  },
+  "baseline_calibration_loss_proxy": null,
+  "final_calibration_loss_proxy": null,
+  "baseline_speed": {
+    "skipped": false,
+    "new_tokens": 32,
+    "elapsed_s": 2.448394775390625,
+    "tokens_per_s": 13.069787732615389,
+    "max_new_tokens": 32
+  },
+  "final_speed": {
+    "skipped": false,
+    "new_tokens": 32,
+    "elapsed_s": 3.9640417098999023,
+    "tokens_per_s": 8.072568943985214,
+    "max_new_tokens": 32
+  },
+  "checkpoint_manifest": {
+    "format": "qwen_compression_harness_v1",
+    "structure": {
+      "custom_modules": {
+        "model.language_model.layers.0.linear_attn.in_proj_qkv": {
+          "kind": "factorized",
+          "in_features": 2560,
+          "out_features": 8192,
+          "bias": false,
+          "rank": 1024
+        },
+        "model.language_model.layers.1.linear_attn.in_proj_qkv": {
+          "kind": "factorized",
+          "in_features": 2560,
+          "out_features": 8192,
+          "bias": false,
+          "rank": 1024
+        },
+        "model.language_model.layers.2.linear_attn.in_proj_qkv": {
+          "kind": "factorized",
+          "in_features": 2560,
+          "out_features": 8192,
+          "bias": false,
+          "rank": 1024
+        },
+        "model.language_model.layers.3.self_attn.q_proj": {
+          "kind": "factorized",
+          "in_features": 2560,
+          "out_features": 8192,
+          "bias": false,
+          "rank": 1024
+        },
+        "model.language_model.layers.4.linear_attn.in_proj_qkv": {
+          "kind": "factorized",
+          "in_features": 2560,
+          "out_features": 8192,
+          "bias": false,
+          "rank": 1024
+        },
+        "model.language_model.layers.5.linear_attn.in_proj_qkv": {
+          "kind": "factorized",
+          "in_features": 2560,
+          "out_features": 8192,
+          "bias": false,
+          "rank": 1024
+        },
+        "model.language_model.layers.6.linear_attn.in_proj_qkv": {
+          "kind": "factorized",
+          "in_features": 2560,
+          "out_features": 8192,
+          "bias": false,
+          "rank": 1024
+        },
+        "model.language_model.layers.7.self_attn.q_proj": {
+          "kind": "factorized",
+          "in_features": 2560,
+          "out_features": 8192,
+          "bias": false,
+          "rank": 1024
+        },
+        "model.language_model.layers.8.linear_attn.in_proj_qkv": {
+          "kind": "vq_permutation",
+          "in_features": 2560,
+          "out_features": 8192,
+          "bias": false,
+          "group_size": 16,
+          "rank": 512,
+          "perm_bits": 45,
+          "id_dtype": "uint16",
+          "codebook_dtype": "bfloat16",
+          "n_groups": 1310720
+        },
+        "model.language_model.layers.9.linear_attn.in_proj_qkv": {
+          "kind": "vq_permutation",
+          "in_features": 2560,
+          "out_features": 8192,
+          "bias": false,
+          "group_size": 16,
+          "rank": 512,
+          "perm_bits": 45,
+          "id_dtype": "uint16",
+          "codebook_dtype": "bfloat16",
+          "n_groups": 1310720
+        },
+        "model.language_model.layers.10.linear_attn.in_proj_qkv": {
+          "kind": "vq_permutation",
+          "in_features": 2560,
+          "out_features": 8192,
+          "bias": false,
+          "group_size": 16,
+          "rank": 512,
+          "perm_bits": 45,
+          "id_dtype": "uint16",
+          "codebook_dtype": "bfloat16",
+          "n_groups": 1310720
+        },
+        "model.language_model.layers.11.self_attn.q_proj": {
+          "kind": "vq_permutation",
+          "in_features": 2560,
+          "out_features": 8192,
+          "bias": false,
+          "group_size": 16,
+          "rank": 512,
+          "perm_bits": 45,
+          "id_dtype": "uint16",
+          "codebook_dtype": "bfloat16",
+          "n_groups": 1310720
+        },
+        "model.language_model.layers.12.linear_attn.in_proj_qkv": {
+          "kind": "vq_permutation",
+          "in_features": 2560,
+          "out_features": 8192,
+          "bias": false,
+          "group_size": 16,
+          "rank": 512,
+          "perm_bits": 45,
+          "id_dtype": "uint16",
+          "codebook_dtype": "bfloat16",
+          "n_groups": 1310720
+        },
+        "model.language_model.layers.13.linear_attn.in_proj_qkv": {
+          "kind": "vq_permutation",
+          "in_features": 2560,
+          "out_features": 8192,
+          "bias": false,
+          "group_size": 16,
+          "rank": 512,
+          "perm_bits": 45,
+          "id_dtype": "uint16",
+          "codebook_dtype": "bfloat16",
+          "n_groups": 1310720
+        },
+        "model.language_model.layers.14.linear_attn.in_proj_qkv": {
+          "kind": "vq_permutation",
+          "in_features": 2560,
+          "out_features": 8192,
+          "bias": false,
+          "group_size": 16,
+          "rank": 512,
+          "perm_bits": 45,
+          "id_dtype": "uint16",
+          "codebook_dtype": "bfloat16",
+          "n_groups": 1310720
+        },
+        "model.language_model.layers.15.self_attn.q_proj": {
+          "kind": "vq_permutation",
+          "in_features": 2560,
+          "out_features": 8192,
+          "bias": false,
+          "group_size": 16,
+          "rank": 512,
+          "perm_bits": 45,
+          "id_dtype": "uint16",
+          "codebook_dtype": "bfloat16",
+          "n_groups": 1310720
+        }
+      },
+      "mlp_intermediate": {
+        "model.language_model.layers.0.mlp": 9216,
+        "model.language_model.layers.1.mlp": 9216,
+        "model.language_model.layers.2.mlp": 9216,
+        "model.language_model.layers.3.mlp": 9216,
+        "model.language_model.layers.4.mlp": 9216,
+        "model.language_model.layers.5.mlp": 9216,
+        "model.language_model.layers.6.mlp": 9216,
+        "model.language_model.layers.7.mlp": 9216,
+        "model.language_model.layers.8.mlp": 9216,
+        "model.language_model.layers.9.mlp": 9216,
+        "model.language_model.layers.10.mlp": 9216,
+        "model.language_model.layers.11.mlp": 9216,
+        "model.language_model.layers.12.mlp": 9216,
+        "model.language_model.layers.13.mlp": 9216,
+        "model.language_model.layers.14.mlp": 9216,
+        "model.language_model.layers.15.mlp": 9216,
+        "model.language_model.layers.16.mlp": 9216,
+        "model.language_model.layers.17.mlp": 9216,
+        "model.language_model.layers.18.mlp": 9216,
+        "model.language_model.layers.19.mlp": 9216,
+        "model.language_model.layers.20.mlp": 9216,
+        "model.language_model.layers.21.mlp": 9216,
+        "model.language_model.layers.22.mlp": 9216,
+        "model.language_model.layers.23.mlp": 9216,
+        "model.language_model.layers.24.mlp": 9216,
+        "model.language_model.layers.25.mlp": 9216,
+        "model.language_model.layers.26.mlp": 9216,
+        "model.language_model.layers.27.mlp": 9216,
+        "model.language_model.layers.28.mlp": 9216,
+        "model.language_model.layers.29.mlp": 9216,
+        "model.language_model.layers.30.mlp": 9216,
+        "model.language_model.layers.31.mlp": 9216
+      },
+      "dtype": "torch.bfloat16",
+      "model_class": "Qwen3_5ForConditionalGeneration",
+      "model_module": "transformers.models.qwen3_5.modeling_qwen3_5"
+    },
+    "accounting": {
+      "stored_params": 4312838656,
+      "stored_bytes": 8688591872,
+      "generic_params": 4203721216,
+      "generic_bytes": 8407442432,
+      "custom_params": 109117440,
+      "custom_bytes": 281149440,
+      "code_integer_elements": 20971520,
+      "code_integer_bytes": 104857600,
+      "custom_module_counts": {
+        "factorized": 8,
+        "vq_permutation": 8
+      },
+      "dtype_param_elements": {
+        "torch.bfloat16": 4203721216
+      }
+    },
+    "state_dict_keys": 748,
+    "state_dict_file_bytes": 8688841548,
+    "extra": {
+      "stage_reports": [
+        "stage_01_lowrank_svd.json",
+        "stage_02_vq.json"
+      ],
+      "final_summary": {
+        "baseline_params": 4539265536,
+        "baseline_bytes": 9078531072,
+        "current_params": 4312838656,
+        "current_bytes": 8688591872,
+        "param_ratio": 0.9501181681916923,
+        "byte_ratio": 0.9570482056064499,
+        "param_reduction_pct": 4.988183180830774,
+        "byte_reduction_pct": 4.295179439355012,
+        "bits_per_original_param": 15.312771289703198,
+        "bits_per_stored_item": 16.116701903350776,
+        "code_integer_bytes": 104857600,
+        "custom_module_counts": {
+          "factorized": 8,
+          "vq_permutation": 8
+        }
+      }
+    }
+  },
+  "stage_reports": [
+    {
+      "stage_index": 1,
+      "stage": "lowrank_svd",
+      "config": {
+        "rank": 1024,
+        "max_modules": 8,
+        "max_tokens": 1024,
+        "min_dim": 256
+      },
+      "stage_report": {
+        "stage": "lowrank_svd",
+        "config": {
+          "rank": 1024,
+          "max_modules": 8,
+          "max_tokens": 1024,
+          "min_dim": 256
+        },
+        "modules": [
+          {
+            "name": "model.language_model.layers.0.linear_attn.in_proj_qkv",
+            "skipped": false,
+            "in_features": 2560,
+            "out_features": 8192,
+            "rank": 1024,
+            "old_params": 20971520,
+            "new_params": 11010048,
+            "old_bytes": 41943040,
+            "new_bytes": 22020096,
+            "rel_frob_error_fp32": 0.48438870906829834,
+            "rel_frob_error_cast": 0.4843931496143341,
+            "rel_output_error_weighted": 0.0018092759419232607,
+            "energy_captured": 0.9999948740005493,
+            "activation_samples": 1024
+          },
+          {
+            "name": "model.language_model.layers.1.linear_attn.in_proj_qkv",
+            "skipped": false,
+            "in_features": 2560,
+            "out_features": 8192,
+            "rank": 1024,
+            "old_params": 20971520,
+            "new_params": 11010048,
+            "old_bytes": 41943040,
+            "new_bytes": 22020096,
+            "rel_frob_error_fp32": 0.6512799263000488,
+            "rel_frob_error_cast": 0.6512821912765503,
+            "rel_output_error_weighted": 0.00219421717338264,
+            "energy_captured": 0.9999464750289917,
+            "activation_samples": 1024
+          },
+          {
+            "name": "model.language_model.layers.2.linear_attn.in_proj_qkv",
+            "skipped": false,
+            "in_features": 2560,
+            "out_features": 8192,
+            "rank": 1024,
+            "old_params": 20971520,
+            "new_params": 11010048,
+            "old_bytes": 41943040,
+            "new_bytes": 22020096,
+            "rel_frob_error_fp32": 0.6704444289207458,
+            "rel_frob_error_cast": 0.6704468131065369,
+            "rel_output_error_weighted": 0.0019862933550029993,
+            "energy_captured": 0.9999465346336365,
+            "activation_samples": 1024
+          },
+          {
+            "name": "model.language_model.layers.3.self_attn.q_proj",
+            "skipped": false,
+            "in_features": 2560,
+            "out_features": 8192,
+            "rank": 1024,
+            "old_params": 20971520,
+            "new_params": 11010048,
+            "old_bytes": 41943040,
+            "new_bytes": 22020096,
+            "rel_frob_error_fp32": 0.6575480103492737,
+            "rel_frob_error_cast": 0.6575510501861572,
+            "rel_output_error_weighted": 0.0018110910896211863,
+            "energy_captured": 0.9999948143959045,
+            "activation_samples": 1024
+          },
+          {
+            "name": "model.language_model.layers.4.linear_attn.in_proj_qkv",
+            "skipped": false,
+            "in_features": 2560,
+            "out_features": 8192,
+            "rank": 1024,
+            "old_params": 20971520,
+            "new_params": 11010048,
+            "old_bytes": 41943040,
+            "new_bytes": 22020096,
+            "rel_frob_error_fp32": 0.6862466931343079,
+            "rel_frob_error_cast": 0.6862487196922302,
+            "rel_output_error_weighted": 0.0020915730856359005,
+            "energy_captured": 0.9999558925628662,
+            "activation_samples": 1024
+          },
+          {
+            "name": "model.language_model.layers.5.linear_attn.in_proj_qkv",
+            "skipped": false,
+            "in_features": 2560,
+            "out_features": 8192,
+            "rank": 1024,
+            "old_params": 20971520,
+            "new_params": 11010048,
+            "old_bytes": 41943040,
+            "new_bytes": 22020096,
+            "rel_frob_error_fp32": 0.66278076171875,
+            "rel_frob_error_cast": 0.6627830862998962,
+            "rel_output_error_weighted": 0.001923851785250008,
+            "energy_captured": 0.9999600052833557,
+            "activation_samples": 1024
+          },
+          {
+            "name": "model.language_model.layers.6.linear_attn.in_proj_qkv",
+            "skipped": false,
+            "in_features": 2560,
+            "out_features": 8192,
+            "rank": 1024,
+            "old_params": 20971520,
+            "new_params": 11010048,
+            "old_bytes": 41943040,
+            "new_bytes": 22020096,
+            "rel_frob_error_fp32": 0.656072735786438,
+            "rel_frob_error_cast": 0.6560753583908081,
+            "rel_output_error_weighted": 0.0018929882207885385,
+            "energy_captured": 0.9999614953994751,
+            "activation_samples": 1024
+          },
+          {
+            "name": "model.language_model.layers.7.self_attn.q_proj",
+            "skipped": false,
+            "in_features": 2560,
+            "out_features": 8192,
+            "rank": 1024,
+            "old_params": 20971520,
+            "new_params": 11010048,
+            "old_bytes": 41943040,
+            "new_bytes": 22020096,
+            "rel_frob_error_fp32": 0.6316440105438232,
+            "rel_frob_error_cast": 0.6316467523574829,
+            "rel_output_error_weighted": 0.001805913052521646,
+            "energy_captured": 0.9999927878379822,
+            "activation_samples": 1024
+          }
+        ],
+        "factorized_modules": 8,
+        "old_params": 167772160,
+        "new_params": 88080384,
+        "mean_rel_frob_error_cast": 0.6375533901154995,
+        "mean_rel_output_error_weighted": 0.0019394004630157724,
+        "elapsed_s": 6.791142225265503
+      },
+      "accounting": {
+        "stored_params": 4459573760,
+        "stored_bytes": 8919147520,
+        "generic_params": 4371493376,
+        "generic_bytes": 8742986752,
+        "custom_params": 88080384,
+        "custom_bytes": 176160768,
+        "code_integer_elements": 0,
+        "code_integer_bytes": 0,
+        "custom_module_counts": {
+          "factorized": 8
+        },
+        "dtype_param_elements": {
+          "torch.bfloat16": 4371493376
+        }
+      },
+      "accounting_summary": {
+        "baseline_params": 4539265536,
+        "baseline_bytes": 9078531072,
+        "current_params": 4459573760,
+        "current_bytes": 8919147520,
+        "param_ratio": 0.9824439052159473,
+        "byte_ratio": 0.9824439052159473,
+        "param_reduction_pct": 1.7556094784052734,
+        "byte_reduction_pct": 1.7556094784052734,
+        "bits_per_original_param": 15.719102483455156,
+        "bits_per_stored_item": 16.0,
+        "code_integer_bytes": 0,
+        "custom_module_counts": {
+          "factorized": 8
+        }
+      },
+      "calibration_loss_proxy": null,
+      "baseline_calibration_loss_proxy": null,
+      "cuda_memory": {
+        "available": true,
+        "devices": [
+          {
+            "index": 0,
+            "name": "NVIDIA GeForce RTX 3090",
+            "total_bytes": 25351356416,
+            "free_bytes": 14803599360,
+            "allocated_bytes": 8927697408,
+            "reserved_bytes": 10192158720,
+            "max_allocated_bytes": 10032906752
+          }
+        ]
+      },
+      "wall_elapsed_s": 6.801206350326538,
+      "fidelity": {
+        "mmlu_pro": {
+          "accuracy": 0.45
+        }
+      }
+    },
+    {
+      "stage_index": 2,
+      "stage": "vq",
+      "config": {
+        "K": 512,
+        "G": 16,
+        "iters": 8,
+        "max_matrices": 8,
+        "min_dim": 256
+      },
+      "stage_report": {
+        "stage": "vq_permutation",
+        "config": {
+          "K": 512,
+          "G": 16,
+          "iters": 8,
+          "max_matrices": 8,
+          "min_dim": 256
+        },
+        "modules": [
+          {
+            "name": "model.language_model.layers.10.linear_attn.in_proj_qkv",
+            "skipped": false,
+            "in_features": 2560,
+            "out_features": 8192,
+            "group_size": 16,
+            "requested_group_size": 16,
+            "num_templates": 512,
+            "n_groups": 1310720,
+            "old_params": 20971520,
+            "new_stored_params": 2629632,
+            "old_bytes": 41943040,
+            "new_bytes": 13123584,
+            "integer_bytes": 13107200,
+            "rel_frob_error": 0.08936061710119247,
+            "perm_bits": 45
+          },
+          {
+            "name": "model.language_model.layers.11.self_attn.q_proj",
+            "skipped": false,
+            "in_features": 2560,
+            "out_features": 8192,
+            "group_size": 16,
+            "requested_group_size": 16,
+            "num_templates": 512,
+            "n_groups": 1310720,
+            "old_params": 20971520,
+            "new_stored_params": 2629632,
+            "old_bytes": 41943040,
+            "new_bytes": 13123584,
+            "integer_bytes": 13107200,
+            "rel_frob_error": 0.0932278111577034,
+            "perm_bits": 45
+          },
+          {
+            "name": "model.language_model.layers.12.linear_attn.in_proj_qkv",
+            "skipped": false,
+            "in_features": 2560,
+            "out_features": 8192,
+            "group_size": 16,
+            "requested_group_size": 16,
+            "num_templates": 512,
+            "n_groups": 1310720,
+            "old_params": 20971520,
+            "new_stored_params": 2629632,
+            "old_bytes": 41943040,
+            "new_bytes": 13123584,
+            "integer_bytes": 13107200,
+            "rel_frob_error": 0.09008625894784927,
+            "perm_bits": 45
+          },
+          {
+            "name": "model.language_model.layers.13.linear_attn.in_proj_qkv",
+            "skipped": false,
+            "in_features": 2560,
+            "out_features": 8192,
+            "group_size": 16,
+            "requested_group_size": 16,
+            "num_templates": 512,
+            "n_groups": 1310720,
+            "old_params": 20971520,
+            "new_stored_params": 2629632,
+            "old_bytes": 41943040,
+            "new_bytes": 13123584,
+            "integer_bytes": 13107200,
+            "rel_frob_error": 0.08990686386823654,
+            "perm_bits": 45
+          },
+          {
+            "name": "model.language_model.layers.14.linear_attn.in_proj_qkv",
+            "skipped": false,
+            "in_features": 2560,
+            "out_features": 8192,
+            "group_size": 16,
+            "requested_group_size": 16,
+            "num_templates": 512,
+            "n_groups": 1310720,
+            "old_params": 20971520,
+            "new_stored_params": 2629632,
+            "old_bytes": 41943040,
+            "new_bytes": 13123584,
+            "integer_bytes": 13107200,
+            "rel_frob_error": 0.09085914492607117,
+            "perm_bits": 45
+          },
+          {
+            "name": "model.language_model.layers.15.self_attn.q_proj",
+            "skipped": false,
+            "in_features": 2560,
+            "out_features": 8192,
+            "group_size": 16,
+            "requested_group_size": 16,
+            "num_templates": 512,
+            "n_groups": 1310720,
+            "old_params": 20971520,
+            "new_stored_params": 2629632,
+            "old_bytes": 41943040,
+            "new_bytes": 13123584,
+            "integer_bytes": 13107200,
+            "rel_frob_error": 0.09314104914665222,
+            "perm_bits": 45
+          },
+          {
+            "name": "model.language_model.layers.8.linear_attn.in_proj_qkv",
+            "skipped": false,
+            "in_features": 2560,
+            "out_features": 8192,
+            "group_size": 16,
+            "requested_group_size": 16,
+            "num_templates": 512,
+            "n_groups": 1310720,
+            "old_params": 20971520,
+            "new_stored_params": 2629632,
+            "old_bytes": 41943040,
+            "new_bytes": 13123584,
+            "integer_bytes": 13107200,
+            "rel_frob_error": 0.0895519107580185,
+            "perm_bits": 45
+          },
+          {
+            "name": "model.language_model.layers.9.linear_attn.in_proj_qkv",
+            "skipped": false,
+            "in_features": 2560,
+            "out_features": 8192,
+            "group_size": 16,
+            "requested_group_size": 16,
+            "num_templates": 512,
+            "n_groups": 1310720,
+            "old_params": 20971520,
+            "new_stored_params": 2629632,
+            "old_bytes": 41943040,
+            "new_bytes": 13123584,
+            "integer_bytes": 13107200,
+            "rel_frob_error": 0.0888659730553627,
+            "perm_bits": 45
+          }
+        ],
+        "vq_modules": 8,
+        "total_old_bytes": 335544320,
+        "total_new_bytes": 104988672,
+        "total_old_params": 167772160,
+        "total_new_stored_params": 21037056,
+        "byte_ratio_this_stage": 0.312890625,
+        "mean_rel_frob_error": 0.09062495362013578,
+        "accounting_note": "Each group of G weights is stored as one template id (uint16) and one packed symmetry code (uint64: Lehmer permutation rank + G sign bits), 10 bytes/group. Both integers per group are counted as stored params; bytes are exact.",
+        "elapsed_s": 7.080450057983398
+      },
+      "accounting": {
+        "stored_params": 4312838656,
+        "stored_bytes": 8688591872,
+        "generic_params": 4203721216,
+        "generic_bytes": 8407442432,
+        "custom_params": 109117440,
+        "custom_bytes": 281149440,
+        "code_integer_elements": 20971520,
+        "code_integer_bytes": 104857600,
+        "custom_module_counts": {
+          "factorized": 8,
+          "vq_permutation": 8
+        },
+        "dtype_param_elements": {
+          "torch.bfloat16": 4203721216
+        }
+      },
+      "accounting_summary": {
+        "baseline_params": 4539265536,
+        "baseline_bytes": 9078531072,
+        "current_params": 4312838656,
+        "current_bytes": 8688591872,
+        "param_ratio": 0.9501181681916923,
+        "byte_ratio": 0.9570482056064499,
+        "param_reduction_pct": 4.988183180830774,
+        "byte_reduction_pct": 4.295179439355012,
+        "bits_per_original_param": 15.312771289703198,
+        "bits_per_stored_item": 16.116701903350776,
+        "code_integer_bytes": 104857600,
+        "custom_module_counts": {
+          "factorized": 8,
+          "vq_permutation": 8
+        }
+      },
+      "calibration_loss_proxy": null,
+      "baseline_calibration_loss_proxy": null,
+      "cuda_memory": {
+        "available": true,
+        "devices": [
+          {
+            "index": 0,
+            "name": "NVIDIA GeForce RTX 3090",
+            "total_bytes": 25351356416,
+            "free_bytes": 14262534144,
+            "allocated_bytes": 8697666048,
+            "reserved_bytes": 10729029632,
+            "max_allocated_bytes": 10102306816
+          }
+        ]
+      },
+      "wall_elapsed_s": 7.106680154800415,
+      "fidelity": {
+        "mmlu_pro": {
+          "accuracy": 0.45
+        }
+      }
+    }
+  ],
+  "total_elapsed_s": 116.12739872932434
+}

@@ -1,0 +1,135 @@
+{
+  "generated_at": "2026-12-30T16:25:34.524427+00:00",
+  "seed": 42,
+  "data_dir": "/workspace/qwen_compression/data",
+  "livebench_quick_quotas": {
+    "math": 20,
+    "reasoning": 20,
+    "instruction_following": 20,
+    "language": 15,
+    "data_analysis": 15,
+    "coding": 10
+  },
+  "mmlu_pro": {
+    "full_count": 12032,
+    "full_categories": {
+      "biology": 717,
+      "business": 789,
+      "chemistry": 1132,
+      "computer science": 410,
+      "economics": 844,
+      "engineering": 969,
+      "health": 818,
+      "history": 381,
+      "law": 1101,
+      "math": 1351,
+      "other": 924,
+      "philosophy": 499,
+      "physics": 1299,
+      "psychology": 798
+    },
+    "quick_count": 100,
+    "quick_categories": {
+      "biology": 8,
+      "business": 7,
+      "chemistry": 7,
+      "computer science": 7,
+      "economics": 7,
+      "engineering": 7,
+      "health": 8,
+      "history": 7,
+      "law": 7,
+      "math": 7,
+      "other": 7,
+      "philosophy": 7,
+      "physics": 7,
+      "psychology": 7
+    },
+    "quick_categories_represented": 14
+  },
+  "livebench": {
+    "full_count": 1436,
+    "full_categories": {
+      "language": 190,
+      "reasoning": 200,
+      "math": 368,
+      "data_analysis": 150,
+      "instruction_following": 400,
+      "coding": 128
+    },
+    "full_tasks": {
+      "language": {
+        "connections": 100,
+        "plot_unscrambling": 40,
+        "typos": 50
+      },
+      "reasoning": {
+        "spatial": 50,
+        "web_of_lies_v2": 50,
+        "zebra_puzzle": 100
+      },
+      "math": {
+        "AMPS_Hard": 150,
+        "math_comp": 146,
+        "olympiad": 72
+      },
+      "data_analysis": {
+        "cta": 50,
+        "tablejoin": 50,
+        "tablereformat": 50
+      },
+      "instruction_following": {
+        "paraphrase": 100,
+        "simplify": 100,
+        "story_generation": 100,
+        "summarize": 100
+      },
+      "coding": {
+        "LCB_generation": 78,
+        "coding_completion": 50
+      }
+    },
+    "quick_count": 100,
+    "quick_categories": {
+      "coding": 10,
+      "data_analysis": 15,
+      "instruction_following": 20,
+      "language": 15,
+      "math": 20,
+      "reasoning": 20
+    },
+    "quick_tasks": {
+      "language": {
+        "connections": 5,
+        "plot_unscrambling": 5,
+        "typos": 5
+      },
+      "reasoning": {
+        "spatial": 7,
+        "web_of_lies_v2": 6,
+        "zebra_puzzle": 7
+      },
+      "math": {
+        "AMPS_Hard": 7,
+        "math_comp": 7,
+        "olympiad": 6
+      },
+      "data_analysis": {
+        "cta": 5,
+        "tablejoin": 5,
+        "tablereformat": 5
+      },
+      "instruction_following": {
+        "paraphrase": 5,
+        "simplify": 5,
+        "story_generation": 5,
+        "summarize": 5
+      },
+      "coding": {
+        "LCB_generation": 5,
+        "coding_completion": 5
+      }
+    },
+    "quick_categories_represented": 6
+  }
+}

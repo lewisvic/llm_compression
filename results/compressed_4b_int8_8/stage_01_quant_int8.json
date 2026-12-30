@@ -1,0 +1,180 @@
+{
+  "stage_index": 1,
+  "stage": "quant_int8",
+  "config": {
+    "max_modules": 8
+  },
+  "stage_report": {
+    "stage": "quant_int8_reference",
+    "config": {
+      "max_modules": 8
+    },
+    "modules": [
+      {
+        "in_features": 2560,
+        "out_features": 8192,
+        "old_params": 20971520,
+        "new_params": 20979712,
+        "old_bytes": 41943040,
+        "new_bytes": 20987904,
+        "stored_params": 20979712,
+        "stored_bytes": 20987904,
+        "rel_frob_error": 0.010807999409735203,
+        "name": "model.language_model.layers.0.linear_attn.in_proj_qkv",
+        "skipped": false
+      },
+      {
+        "in_features": 2560,
+        "out_features": 8192,
+        "old_params": 20971520,
+        "new_params": 20979712,
+        "old_bytes": 41943040,
+        "new_bytes": 20987904,
+        "stored_params": 20979712,
+        "stored_bytes": 20987904,
+        "rel_frob_error": 0.00914745219051838,
+        "name": "model.language_model.layers.1.linear_attn.in_proj_qkv",
+        "skipped": false
+      },
+      {
+        "in_features": 2560,
+        "out_features": 8192,
+        "old_params": 20971520,
+        "new_params": 20979712,
+        "old_bytes": 41943040,
+        "new_bytes": 20987904,
+        "stored_params": 20979712,
+        "stored_bytes": 20987904,
+        "rel_frob_error": 0.00902276486158371,
+        "name": "model.language_model.layers.2.linear_attn.in_proj_qkv",
+        "skipped": false
+      },
+      {
+        "in_features": 2560,
+        "out_features": 8192,
+        "old_params": 20971520,
+        "new_params": 20979712,
+        "old_bytes": 41943040,
+        "new_bytes": 20987904,
+        "stored_params": 20979712,
+        "stored_bytes": 20987904,
+        "rel_frob_error": 0.009401373565196991,
+        "name": "model.language_model.layers.3.self_attn.q_proj",
+        "skipped": false
+      },
+      {
+        "in_features": 2560,
+        "out_features": 8192,
+        "old_params": 20971520,
+        "new_params": 20979712,
+        "old_bytes": 41943040,
+        "new_bytes": 20987904,
+        "stored_params": 20979712,
+        "stored_bytes": 20987904,
+        "rel_frob_error": 0.009175354614853859,
+        "name": "model.language_model.layers.4.linear_attn.in_proj_qkv",
+        "skipped": false
+      },
+      {
+        "in_features": 2560,
+        "out_features": 8192,
+        "old_params": 20971520,
+        "new_params": 20979712,
+        "old_bytes": 41943040,
+        "new_bytes": 20987904,
+        "stored_params": 20979712,
+        "stored_bytes": 20987904,
+        "rel_frob_error": 0.00941646657884121,
+        "name": "model.language_model.layers.5.linear_attn.in_proj_qkv",
+        "skipped": false
+      },
+      {
+        "in_features": 2560,
+        "out_features": 8192,
+        "old_params": 20971520,
+        "new_params": 20979712,
+        "old_bytes": 41943040,
+        "new_bytes": 20987904,
+        "stored_params": 20979712,
+        "stored_bytes": 20987904,
+        "rel_frob_error": 0.009356800466775894,
+        "name": "model.language_model.layers.6.linear_attn.in_proj_qkv",
+        "skipped": false
+      },
+      {
+        "in_features": 2560,
+        "out_features": 8192,
+        "old_params": 20971520,
+        "new_params": 20979712,
+        "old_bytes": 41943040,
+        "new_bytes": 20987904,
+        "stored_params": 20979712,
+        "stored_bytes": 20987904,
+        "rel_frob_error": 0.009302702732384205,
+        "name": "model.language_model.layers.7.self_attn.q_proj",
+        "skipped": false
+      }
+    ],
+    "quantized_modules": 8,
+    "total_old_bytes": 335544320,
+    "total_new_bytes": 167903232,
+    "byte_ratio_this_stage": 0.500390625,
+    "mean_rel_frob_error": 0.009453864302486181,
+    "honesty_note": "Reference baseline only: per-row symmetric int8 with fp16 scales; scales counted as stored params and bytes.",
+    "elapsed_s": 0.08336734771728516
+  },
+  "accounting": {
+    "stored_params": 4539331072,
+    "stored_bytes": 8910889984,
+    "generic_params": 4371493376,
+    "generic_bytes": 8742986752,
+    "custom_params": 167837696,
+    "custom_bytes": 167903232,
+    "code_integer_elements": 167772160,
+    "code_integer_bytes": 167772160,
+    "custom_module_counts": {
+      "int8_row": 8
+    },
+    "dtype_param_elements": {
+      "torch.bfloat16": 4371493376
+    }
+  },
+  "accounting_summary": {
+    "baseline_params": 4539265536,
+    "baseline_bytes": 9078531072,
+    "current_params": 4539331072,
+    "current_bytes": 8910889984,
+    "param_ratio": 1.0000144375779474,
+    "byte_ratio": 0.9815343378052603,
+    "param_reduction_pct": -0.0014437577947390423,
+    "byte_reduction_pct": 1.8465662194739663,
+    "bits_per_original_param": 15.704549404884165,
+    "bits_per_stored_item": 15.704322672501469,
+    "code_integer_bytes": 167772160,
+    "custom_module_counts": {
+      "int8_row": 8
+    }
+  },
+  "calibration_loss_proxy": null,
+  "baseline_calibration_loss_proxy": null,
+  "cuda_memory": {
+    "available": true,
+    "devices": [
+      {
+        "index": 0,
+        "name": "NVIDIA GeForce RTX 3090",
+        "total_bytes": 25351356416,
+        "free_bytes": 14977662976,
+        "allocated_bytes": 9254984192,
+        "reserved_bytes": 10030678016,
+        "max_allocated_bytes": 9947093504
+      }
+    ]
+  },
+  "wall_elapsed_s": 0.09203958511352539,
+  "fidelity": {
+    "mmlu_pro": {
+      "accuracy": 0.54
+    }
+  }
+}
