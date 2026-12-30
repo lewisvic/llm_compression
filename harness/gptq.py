@@ -19,14 +19,17 @@ def collect_hessians(
     model: nn.Module,
     batches: Sequence[torch.Tensor],
     target_names: Sequence[str],
-    max_tokens: int = 65536,
-    micro_batch_tokens: int = 8192,
+    max_tokens: int = 98304,
+    micro_batch_tokens: int = 16384,
+    gpu_budget_gb: float = 2.5,
 ) -> Tuple[Dict[str, torch.Tensor], Dict[str, int]]:
     """Collect input Hessians H = X^T X for target nn.Linear modules on calibration tokens.
 
-    Runs the base text/multimodal backbone (model.model) to avoid materializing full
-    vocabulary logits, and hooks target linears (only those executed on text batches
-    accumulate tokens). Returns (h_cpu_dict float32, token_count_dict).
+    Accumulates H on GPU in module chunks bounded by gpu_budget_gb and copies each chunk
+    to CPU once (avoids repeated 100s-of-GB CPU page-faulting and PCIe transfers).
+    Runs the base backbone (model.model) to avoid materializing full-vocabulary logits.
+    Returns (h_cpu_dict float32, token_count_dict). Visual linears never execute on text
+    and simply get token_count 0 (caller falls back to RTN for them).
     """
     if not batches:
         return {}, {}
@@ -34,65 +37,98 @@ def collect_hessians(
     seqs = torch.cat([b for b in batches if b.numel() > 0], dim=0).to(dev)
     if seqs.shape[0] == 0:
         return {}, {}
+    if seqs.numel() > max_tokens:
+        keep_rows = max(1, max_tokens // seqs.shape[1])
+        seqs = seqs[:keep_rows]
 
-    h_cpu: Dict[str, torch.Tensor] = {}
-    tok_counts: Dict[str, int] = {}
-    handles = []
-
-    targets_set = set(target_names)
-    for name in target_names:
-        mod = model.get_submodule(name)
+    valid_names = []
+    for name in dict.fromkeys(target_names):
+        try:
+            mod = model.get_submodule(name)
+        except Exception:
+            continue
         if isinstance(mod, nn.Linear) and mod.in_features >= 16:
-            h_cpu[name] = torch.zeros(mod.in_features, mod.in_features, dtype=torch.float32, device="cpu")
-            tok_counts[name] = 0
+            valid_names.append(name)
 
-    def make_hook(name: str):
-        def hook(mod, args):
-            x = args[0]
-            if x is None:
-                return
-            xf = x.detach().reshape(-1, x.shape[-1]).to(device=dev, dtype=torch.float32)
-            # Cap rows per micro-batch to bound per-call matmul memory on huge batches
-            if xf.shape[0] > micro_batch_tokens:
-                stride = math.ceil(xf.shape[0] / micro_batch_tokens)
-                xf = xf[::stride]
-            hg = torch.mm(xf.transpose(0, 1), xf)
-            h_cpu[name].add_(hg.cpu())
-            tok_counts[name] += int(xf.shape[0])
-        return hook
-
-    for name in h_cpu.keys():
-        handles.append(model.get_submodule(name).register_forward_pre_hook(make_hook(name)))
+    # Chunk module names by GPU H memory budget, preserving sorted order within chunks.
+    budget_bytes = float(gpu_budget_gb) * (1024 ** 3)
+    chunks: List[List[str]] = []
+    cur: List[str] = []
+    cur_bytes = 0
+    for name in valid_names:
+        inf = model.get_submodule(name).in_features
+        b = inf * inf * 4
+        if cur and cur_bytes + b > budget_bytes:
+            chunks.append(cur)
+            cur, cur_bytes = [], 0
+        cur.append(name)
+        cur_bytes += b
+    if cur:
+        chunks.append(cur)
 
     base_mod = getattr(model, "model", None)
     if base_mod is None or not isinstance(base_mod, nn.Module):
-        base_mod = getattr(model, "base_model", model)
-    if base_mod is model:
         base_mod = model
+
+    h_cpu: Dict[str, torch.Tensor] = {}
+    tok_counts: Dict[str, int] = {name: 0 for name in valid_names}
     t_len = seqs.shape[1]
-    micro_seqs = max(1, micro_batch_tokens // t_len)
-    total_tok = 0
-    try:
-        for s in range(0, seqs.shape[0], micro_seqs):
-            if total_tok >= max_tokens:
-                break
-            chunk = seqs[s : s + micro_seqs]
-            am = torch.ones_like(chunk)
-            _ = base_mod(input_ids=chunk, attention_mask=am, use_cache=False)
-            total_tok += int(chunk.numel())
-            # Extra lm_head input statistics if lm_head was requested: compute from hidden state
-            # (only needed if lm_head in h_cpu and didn't run in base_mod, which it doesn't).
-            if "lm_head" in h_cpu:
-                hs = getattr(_, "last_hidden_state", None)
-                if hs is not None:
-                    xf = hs.detach().reshape(-1, hs.shape[-1]).float()
-                    if xf.shape[0] > micro_batch_tokens:
-                        xf = xf[:: max(1, xf.shape[0] // micro_batch_tokens)]
-                    h_cpu["lm_head"].add_(torch.mm(xf.T, xf).cpu())
-                    tok_counts["lm_head"] += int(xf.shape[0])
-    finally:
-        for h in handles:
-            h.remove()
+    micro_seqs = max(1, micro_batch_tokens // max(1, t_len))
+    n_micro = (seqs.shape[0] + micro_seqs - 1) // micro_seqs
+    t_start = time.time()
+
+    for ci, chunk_names in enumerate(chunks):
+        h_gpu: Dict[str, torch.Tensor] = {}
+        c_tok = {n: 0 for n in chunk_names}
+        handles = []
+
+        def make_hook(name: str):
+            def hook(mod, args):
+                x = args[0]
+                if x is None or x.numel() == 0:
+                    return
+                xf = x.detach().reshape(-1, x.shape[-1]).to(dtype=torch.float32)
+                # Bound rows per mm to cap temporary memory; subsample evenly if huge.
+                cap = max(4096, micro_batch_tokens)
+                if xf.shape[0] > cap:
+                    step = math.ceil(xf.shape[0] / cap)
+                    xf = xf[::step]
+                torch.addmm(h_gpu[name], xf.T, xf, beta=1.0, alpha=1.0, out=h_gpu[name])
+                c_tok[name] += int(xf.shape[0])
+            return hook
+
+        for name in chunk_names:
+            h_gpu[name] = torch.zeros((model.get_submodule(name).in_features, model.get_submodule(name).in_features),
+                                     dtype=torch.float32, device=dev)
+            handles.append(model.get_submodule(name).register_forward_pre_hook(make_hook(name)))
+
+        want_lm_head_hs = "lm_head" in h_gpu
+        try:
+            for s in range(0, seqs.shape[0], micro_seqs):
+                chunk = seqs[s : s + micro_seqs]
+                am = torch.ones_like(chunk)
+                out = base_mod(input_ids=chunk, attention_mask=am, use_cache=False)
+                if want_lm_head_hs and c_tok["lm_head"] < seqs.numel():
+                    hs = getattr(out, "last_hidden_state", None)
+                    if hs is not None:
+                        # Remaining budget of lm_head tokens so it matches other modules' cap
+                        remain = max(0, seqs.numel() - c_tok["lm_head"])
+                        xf = hs.detach().reshape(-1, hs.shape[-1]).to(dtype=torch.float32)[:remain]
+                        if xf.shape[0] > 0:
+                            torch.addmm(h_gpu["lm_head"], xf.T, xf, beta=1.0, alpha=1.0, out=h_gpu["lm_head"])
+                            c_tok["lm_head"] += int(xf.shape[0])
+                del out
+        finally:
+            for h in handles:
+                h.remove()
+
+        for name in chunk_names:
+            h_cpu[name] = h_gpu[name].cpu()
+            tok_counts[name] = c_tok[name]
+        del h_gpu
+        torch.cuda.empty_cache()
+        print(f"[collect_hessians] chunk {ci+1}/{len(chunks)} ({len(chunk_names)} modules) done in {time.time()-t_start:.1f}s", flush=True)
+
     return h_cpu, tok_counts
 
 
