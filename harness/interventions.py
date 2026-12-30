@@ -815,6 +815,10 @@ class LatticeEmbedding(nn.Module):
             out[s:e].copy_(w.reshape(e - s, self.embedding_dim).to(self.weight_dtype))
         return out
 
+    def invalidate_cache(self):
+        # No dense table cache is kept; hook for generic cache-reset loops.
+        return None
+
     def forward(self, input_ids: torch.Tensor) -> torch.Tensor:
         flat = input_ids.reshape(-1)
         uniq, inv = torch.unique(flat, sorted=True, return_inverse=True)

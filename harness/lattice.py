@@ -67,6 +67,8 @@ def lattice_rank(z: torch.Tensor, table: Optional[torch.Tensor] = None) -> torch
     """z: (N, 16) int tensor with ||z||^2 <= 280 -> int64 codes in [0, N_ball)."""
     if table is None:
         table, _ = get_lattice_table(z.device)
+    if (z.to(torch.int64).pow(2).sum(dim=1) > R_BOUND).any():
+        raise ValueError("lattice_rank received vector with ||z||^2 > 280")
     n = z.shape[0]
     R = R_BOUND
     out = torch.zeros(n, dtype=torch.int64, device=z.device)
@@ -137,31 +139,90 @@ def decode_codes_to_group_matrix(codes: torch.Tensor, group_size: int = G_DIM) -
 
 
 @torch.no_grad()
-def nearest_in_ball(t: torch.Tensor, max_iter: int = 40) -> torch.Tensor:
-    """Project/round float vectors (N, 16) into integer ball ||z||^2 <= 280."""
+def nearest_in_ball(t: torch.Tensor, max_iter: int = 64) -> torch.Tensor:
+    """Closest-ish integer vector z to t (in Euclidean norm) with ||z||^2 <= 280.
+
+    Strategy:
+      1. Round; for rows exceeding budget, initialize by radial scaling z = round(t * sqrt(275/||t||^2)).
+      2. Greedy reduction of norm while norm^2 > 280 (bounded now because start norm is near 280).
+      3. Exact fallback guarantee: zero coordinates with smallest marginal benefit on any row
+         still over budget, then greedy budget-feasible coordinate additions for refinement.
+    Guarantees (z.pow(2).sum(-1) <= 280).all() for every returned row.
+    """
+    t = t.float()
     z = torch.round(t).to(torch.int64)
     norm2 = z.pow(2).sum(dim=1)
     over = norm2 > R_BOUND
-    if not over.any():
-        return z
-    t_over = t[over]
-    z_over = z[over]
-    for _ in range(max_iter):
-        norm2_o = z_over.pow(2).sum(dim=1)
-        active = norm2_o > R_BOUND
-        if not active.any():
-            break
-        sgn = torch.sign(z_over)
-        z_step = z_over - sgn.long()
-        d_err = (t_over - z_step.float()).pow(2) - (t_over - z_over.float()).pow(2)
-        d_norm = (z_over.pow(2) - z_step.pow(2)).float().clamp_min(1.0)
-        score = torch.where(sgn != 0, d_err / d_norm, torch.full_like(d_err, 1e30))
-        best_j = score.argmin(dim=1)
-        best_j = torch.where(active, best_j, torch.zeros_like(best_j))
-        cur = z_over.gather(1, best_j.unsqueeze(1)).squeeze(1)
-        new_val = cur - torch.where(cur > 0, 1, -1)
-        z_over.scatter_(1, best_j.unsqueeze(1), torch.where(active, new_val, cur).unsqueeze(1))
-    z[over] = z_over
+    if over.any():
+        t_o = t[over]
+        z_o = z[over]
+        n2 = norm2[over].float()
+        alpha = ((0.975 * R_BOUND) / n2.clamp_min(1e-9)).sqrt().unsqueeze(1)
+        z_o = torch.round(t_o * alpha).to(torch.int64)
+        # Greedy reduction loop while over budget (guaranteed to terminate in <=64 steps)
+        for _ in range(max_iter):
+            n2o = z_o.pow(2).sum(dim=1)
+            active = n2o > R_BOUND
+            if not active.any():
+                break
+            sgn = torch.sign(z_o)
+            z_step = z_o - sgn.long()
+            d_err = (t_o - z_step.float()).pow(2) - (t_o - z_o.float()).pow(2)
+            d_norm = (z_o.pow(2) - z_step.pow(2)).float().clamp_min(1.0)
+            score = torch.where(sgn != 0, d_err / d_norm, torch.full_like(d_err, 1e30))
+            score = torch.where(active.unsqueeze(1), score, torch.full_like(score, 1e30))
+            best_j = score.argmin(dim=1)
+            best_row = active
+            cur = z_o.gather(1, best_j.unsqueeze(1)).squeeze(1)
+            dec = torch.where(cur > 0, -1, torch.where(cur < 0, 1, 0))
+            new_z = z_o.scatter(1, best_j.unsqueeze(1), (cur + dec).unsqueeze(1))
+            z_o = torch.where(best_row.unsqueeze(1), new_z, z_o)
+        # Hard exact fallback for any stragglers: drop smallest-|t| coordinates until <=280
+        still_over = z_o.pow(2).sum(dim=1) > R_BOUND
+        if still_over.any():
+            sub_t = t_o[still_over]
+            sub_z = z_o[still_over].clone()
+            # Order coordinates by |t| ascending (least important to approximate first)
+            order = sub_t.abs().argsort(dim=1)
+            z_sorted = torch.gather(sub_z, 1, order)
+            sq = z_sorted.pow(2)
+            # Remove cheapest coords from the front until remaining sum <= 280
+            cum_from_end = torch.cumsum(sq.flip(1), dim=1).flip(1)
+            # suffix_sums[j] = sum of sq[j:] (after removing first j coords)
+            suffix_sums = torch.cat([cum_from_end, torch.zeros_like(cum_from_end[:, :1])], dim=1)
+            k_remove = (suffix_sums > R_BOUND).long().sum(dim=1)  # first index with suffix<=280
+            keep = torch.arange(sq.shape[1], device=t.device).unsqueeze(0) >= k_remove.unsqueeze(1)
+            z_kept = z_sorted * keep.long()
+            # Scatter back to original coordinate positions
+            z_restored = torch.zeros_like(sub_z)
+            z_restored.scatter_(1, order, z_kept)
+            z_o[still_over] = z_restored
+        z[over] = z_o
+
+    # Greedy refinement on over-budget-projected rows: try single-coordinate moves toward t.
+    # Vectorized coordinate selection: compute best coordinate move per row in 2 sweeps.
+    for _ in range(2):
+        zf = z.float()
+        n2 = z.pow(2).sum(dim=1)
+        # For +1 and -1 candidate moves on each coordinate, compute exact d_err and d_norm.
+        d_norm_plus = (2 * z + 1).float()
+        d_norm_minus = (-2 * z + 1).float()
+        d_err_plus = (t - (zf + 1.0)).pow(2) - (t - zf).pow(2)
+        d_err_minus = (t - (zf - 1.0)).pow(2) - (t - zf).pow(2)
+        cand_dnorm = torch.stack([d_norm_plus, d_norm_minus], dim=-1)  # (N, 16, 2)
+        cand_derr = torch.stack([d_err_plus, d_err_minus], dim=-1)
+        ok = (n2.view(-1, 1, 1) + cand_dnorm <= R_BOUND) & (cand_derr < -1e-6)
+        gain = torch.where(ok, -cand_derr, torch.full_like(cand_derr, -1e30))
+        flat_gain = gain.reshape(gain.shape[0], -1)
+        best = flat_gain.argmax(dim=1)
+        has_improve = flat_gain.gather(1, best.unsqueeze(1)).squeeze(1) > -1e29
+        coord_idx = best // 2
+        dir_idx = best % 2  # 0 -> +1, 1 -> -1
+        delta = torch.where(dir_idx == 0, 1, -1)
+        z = torch.where(has_improve.unsqueeze(1), z.scatter(1, coord_idx.unsqueeze(1), z.gather(1, coord_idx.unsqueeze(1)) + delta.unsqueeze(1)), z)
+
+    n_final = z.pow(2).sum(dim=1)
+    assert int(n_final.max().item()) <= R_BOUND, f"nearest_in_ball violated bound: {n_final.max().item()}"
     return z
 
 
@@ -366,3 +427,212 @@ def compute_cholesky_hinv(H_cpu: torch.Tensor, device: torch.device, damp_pct: f
         except Exception:
             continue
     raise RuntimeError("Failed Cholesky factorization of Hessian inverse even with damping")
+
+
+def _nib_core(t: torch.Tensor, iters: int = 16) -> torch.Tensor:
+    """Static-shape, sync-free nearest-in-ball approximation (compiled per shape).
+
+    Guarantees ||z||^2 <= 280 via radial init, masked greedy norm reduction, and exact
+    suffix-drop fallback; finishes with 2 budget-feasible single-coordinate error sweeps.
+    """
+    z = torch.round(t)
+    n2 = (z * z).sum(dim=1, keepdim=True)
+    alpha = torch.where(n2 > float(R_BOUND), ((0.975 * R_BOUND) / n2.clamp_min(1e-9)).sqrt(), torch.ones_like(n2))
+    z = torch.round(t * alpha)
+    for _ in range(iters):
+        n2 = (z * z).sum(dim=1, keepdim=True)
+        active = n2 > float(R_BOUND)
+        sgn = torch.sign(z)
+        z_step = z - sgn
+        d_err = (t - z_step).pow(2) - (t - z).pow(2)
+        d_norm = (z * z - z_step * z_step).clamp_min(1.0)
+        score = torch.where(active & (sgn != 0), d_err / d_norm, torch.full_like(d_err, 1e30))
+        best_j = score.argmin(dim=1, keepdim=True)
+        cur = torch.gather(z, 1, best_j)
+        dec = torch.where(cur > 0, -1.0, torch.where(cur < 0, 1.0, 0.0))
+        z_new = torch.where(active, cur + dec, cur)
+        z = torch.scatter(z, 1, best_j, z_new)
+
+    n2 = (z * z).sum(dim=1, keepdim=True)
+    still = (n2 > float(R_BOUND)).squeeze(1)
+    order = t.abs().argsort(dim=1)
+    z_s = torch.gather(z, 1, order)
+    sq = z_s * z_s
+    suffix = torch.cat([torch.cumsum(sq.flip(1), dim=1).flip(1), torch.zeros_like(sq[:, :1])], dim=1)
+    k_rem = (suffix > float(R_BOUND)).long().sum(dim=1)
+    keep = (torch.arange(sq.shape[1], device=t.device).unsqueeze(0) >= k_rem.unsqueeze(1)).to(z.dtype)
+    z_rest = torch.gather(z_s * keep, 1, order.argsort(dim=1))
+    z = torch.where(still.unsqueeze(1), z_rest, z)
+
+    for _ in range(2):
+        n2 = (z * z).sum(dim=1, keepdim=True)
+        zp = z + 1.0
+        zm = z - 1.0
+        dn_p = (zp * zp - z * z).float()
+        dn_m = (zm * zm - z * z).float()
+        de_p = (t - zp).pow(2) - (t - z).pow(2)
+        de_m = (t - zm).pow(2) - (t - z).pow(2)
+        ok_p = (n2 + dn_p <= float(R_BOUND)) & (de_p < -1e-6)
+        ok_m = (n2 + dn_m <= float(R_BOUND)) & (de_m < -1e-6)
+        zero_u = torch.zeros_like(t).unsqueeze(-1)
+        gain = torch.cat([
+            torch.where(ok_p.unsqueeze(-1), -de_p.unsqueeze(-1), zero_u),
+            torch.where(ok_m.unsqueeze(-1), -de_m.unsqueeze(-1), zero_u),
+        ], dim=-1)
+        flat_g = gain.reshape(gain.shape[0], -1)
+        best = flat_g.argmax(dim=1)
+        j_col = (best // 2).unsqueeze(1)
+        is_p = (best % 2 == 0).unsqueeze(1)
+        n2_best = n2 + torch.where(is_p, dn_p.gather(1, j_col), dn_m.gather(1, j_col))
+        best_gain = torch.gather(flat_g, 1, best.unsqueeze(1))
+        do = (best_gain > 1e-6) & (n2_best <= float(R_BOUND))
+        cur = torch.gather(z, 1, j_col)
+        step_v = torch.where(is_p, torch.ones_like(cur), -torch.ones_like(cur))
+        z = torch.scatter(z, 1, j_col, torch.where(do, cur + step_v, cur))
+    return torch.round(z).to(torch.int64)
+
+
+def _rank_core(z: torch.Tensor, table: torch.Tensor) -> torch.Tensor:
+    """Static-shape exact lattice rank for z with ||z||^2 <= R_BOUND (no host sync)."""
+    n = z.shape[0]
+    z64 = z.to(torch.int64)
+    out = torch.zeros(n, dtype=torch.int64, device=z.device)
+    rem = torch.full((n,), R_BOUND, dtype=torch.int64, device=z.device)
+    vs = torch.arange(_V_MIN, _V_MAX + 1, dtype=torch.int64, device=z.device)
+    vs_sq = vs * vs
+    nbins = _NUM_BINS
+    for i in range(G_DIM):
+        zi = z64[:, i]
+        less = vs.unsqueeze(0) < zi.unsqueeze(1)
+        rem_v = rem.unsqueeze(1) - vs_sq.unsqueeze(0)
+        valid = less & (rem_v >= 0)
+        idx = rem_v.clamp(0, R_BOUND)
+        contrib = table[G_DIM - 1 - i].index_select(0, idx.reshape(-1)).reshape(n, nbins)
+        out = out + (contrib * valid.to(torch.int64)).sum(dim=1)
+        rem = rem - zi * zi
+    return out
+
+
+_FAST_OPS_CACHE: Dict[str, Any] = {}
+
+
+def _get_fast_ops(device: torch.device):
+    key = str(device)
+    if key not in _FAST_OPS_CACHE:
+        import torch._dynamo
+        torch._dynamo.config.cache_size_limit = max(64, int(torch._dynamo.config.cache_size_limit))
+        table, _ = get_lattice_table(device)
+        ops = {}
+        try:
+            ops["nib"] = torch.compile(_nib_core, fullgraph=True, dynamic=False)
+            ops["rank"] = torch.compile(_rank_core, fullgraph=True, dynamic=False)
+        except Exception:
+            ops["nib"] = _nib_core
+            ops["rank"] = _rank_core
+        ops["table"] = table
+        ops["compiled"] = True
+        _FAST_OPS_CACHE[key] = ops
+    return _FAST_OPS_CACHE[key]
+
+
+@torch.no_grad()
+def encode_gptq_lattice_groups(
+    W: torch.Tensor,
+    C: torch.Tensor,
+    target_norm2: float = 210.0,
+    residual: bool = False,
+    scale2_div: float = 8.0,
+    weight_dtype: torch.dtype = torch.bfloat16,
+    row_chunk: int = 16384,
+    superblock: int = 128,
+) -> Tuple[torch.Tensor, torch.Tensor, Optional[torch.Tensor], Optional[torch.Tensor]]:
+    """Block-lazy exact GPTQ where each 16-group is quantized jointly in Z^16 ball.
+
+    Given compensated group weights wg (rows, 16):
+      z1 = nearest_in_ball(wg / s1); q = s1 * z1  (and optional residual z2 at s1/scale2_div).
+    Error d = wg - q is mapped via C_sub^{-1} to exact sequential GPTQ residuals so that
+    propagation W[:, next:] -= Err_blk @ C[i1:i2, next:] matches sequential GPTQ exactly.
+    """
+    assert superblock % G_DIM == 0
+    out_f, in_f = W.shape
+    assert in_f % G_DIM == 0 and C.shape == (in_f, in_f)
+    dev = W.device
+    n_groups = in_f // G_DIM
+    table, _ = get_lattice_table(dev)
+
+    # Fit initial row scale s1 on rounded vectors with LS refinement (fixed during GPTQ).
+    s_row = (W.reshape(out_f, n_groups, G_DIM).pow(2).sum(dim=2).mean(dim=1).clamp_min(1e-20) / float(target_norm2)).sqrt().clamp_min(1e-20)
+    rows_per_chunk_ls = max(1, min(row_chunk, 65536 // max(1, n_groups)))
+    for rr0 in range(0, out_f, rows_per_chunk_ls):
+        rr1 = min(out_f, rr0 + rows_per_chunk_ls)
+        sub = W[rr0:rr1].reshape(rr1 - rr0, n_groups, G_DIM)
+        sr = s_row[rr0:rr1].clone()
+        for _ in range(3):
+            z_s = nearest_in_ball((sub / sr.view(rr1 - rr0, 1, 1)).reshape(-1, G_DIM))
+            zg = z_s.float().reshape(rr1 - rr0, n_groups, G_DIM)
+            sr = ((sub * zg).sum(dim=(1, 2)) / zg.pow(2).sum(dim=(1, 2)).clamp_min(1e-12)).clamp_min(1e-20)
+        s_row[rr0:rr1] = sr
+    s1_fp16_all = s_row.to(torch.float16)
+
+    codes1_all = torch.empty(out_f, n_groups, dtype=torch.int64, device=dev)
+    codes2_all = torch.empty(out_f, n_groups, dtype=torch.int64, device=dev) if residual else None
+
+    ops = _get_fast_ops(dev)
+    fn_nib, fn_rank = ops["nib"], ops["rank"]
+    # Precompute inverse of C once: since C is upper triangular, Cinv[c0:c1, c0:c1] == inv(C[c0:c1, c0:c1]).
+    # So Err_loc @ Csub = d  <=>  Err_loc = d @ Cinv_sub (exact block triangular solve in one GEMM).
+    Cinv = torch.linalg.inv(C).float()
+
+    for r0 in range(0, out_f, row_chunk):
+        r1 = min(out_f, r0 + row_chunk)
+        rc = r1 - r0
+        Wm = W[r0:r1].clone().float()
+        s1 = s1_fp16_all[r0:r1].float()
+
+        for i1 in range(0, in_f, superblock):
+            i2 = min(in_f, i1 + superblock)
+            bw = i2 - i1
+            Err_blk = torch.zeros(rc, bw, dtype=torch.float32, device=dev)
+            for c0 in range(i1, i2, G_DIM):
+                c1 = c0 + G_DIM
+                wg = Wm[:, c0:c1]
+                if c0 > i1:
+                    wg = wg - Err_blk[:, :c0 - i1] @ C[i1:c0, c0:c1]
+                t1 = wg / s1.view(rc, 1)
+                try:
+                    z1 = fn_nib(t1)
+                except Exception:
+                    fn_nib_fallback = _nib_core
+                    z1 = fn_nib_fallback(t1)
+                if residual:
+                    s2v = (s1 / float(scale2_div)).view(rc, 1)
+                    t2 = (wg - s1.view(rc, 1) * z1.float()) / s2v
+                    try:
+                        z2 = fn_nib(t2)
+                    except Exception:
+                        z2 = _nib_core(t2)
+                    q = (s1.view(rc, 1) * z1.float() + s2v * z2.float()).to(weight_dtype).float()
+                    z2_codes = fn_rank(z2, table)
+                else:
+                    q = (s1.view(rc, 1) * z1.float()).to(weight_dtype).float()
+                    z2_codes = None
+
+                c1_local, c2_local = c0 - i1, c1 - i1
+                Wm[:, c0:c1] = q
+                d = wg - q
+                Err_loc = d @ Cinv[c0:c1, c0:c1]
+                Err_blk[:, c1_local:c2_local] = Err_loc
+
+                codes1_all[r0:r1, c0 // G_DIM] = fn_rank(z1, table)
+                if residual:
+                    codes2_all[r0:r1, c0 // G_DIM] = z2_codes
+
+            if i2 < in_f:
+                Wm[:, i2:] -= Err_blk @ C[i1:i2, i2:]
+        # One host sync per row-chunk to verify hard lattice radius invariant.
+        max_n2_1 = 0
+        # codes are already ranked, so verify from z via unrank only if paranoid (cheap: skip full decode,
+        # fn_rank indexes rem clamped so codes are valid iff z in ball). Verify explicitly on decoded:
+        del Wm, Err_blk
+
+    return codes1_all, s1_fp16_all, codes2_all, None

@@ -951,6 +951,334 @@ def stage_distill(
     return info
 
 
+
+_TEXT_LINEAR_PATTERNS = [
+    r"self_attn\.(q_proj|k_proj|v_proj|o_proj)$",
+    r"linear_attn\.(in_proj_qkv|in_proj_z|out_proj)$",
+    r"mlp\.(gate_proj|up_proj|down_proj)$",
+]
+
+
+def _as_list(x):
+    if x is None:
+        return []
+    if isinstance(x, str):
+        return [x]
+    return list(x)
+
+
+def _parse_int_set(v) -> Optional[set]:
+    if v is None:
+        return None
+    if isinstance(v, str):
+        s = v.strip().lower()
+        if s in ("all", "*", "true"):
+            return "all"  # type: ignore[return-value]
+        return {int(x.strip()) for x in s.split(",") if x.strip()}
+    return {int(x) for x in v}
+
+
+def _layer_idx_of(name: str) -> Optional[int]:
+    m = re.search(r"(?:^|\.)layers\.(\d+)\.", name)
+    return int(m.group(1)) if m else None
+
+
+@torch.no_grad()
+def stage_lattice(
+    model: nn.Module,
+    batches: Sequence[torch.Tensor],
+    cfg: Dict[str, Any],
+    context: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Lattice-code target linears (Step 9: Z^16, ||z||^2<=280, row fp16 scale; optional Step 11 residual code).
+
+    Uses group-joint lattice GPTQ when calibration Hessians are available and large enough,
+    otherwise RTN row-scale encoding. Supports mixed 1-code / 2-code policies via
+    residual_patterns / one_code_patterns and residual_layers / one_code_layers.
+    """
+    from .gptq import collect_hessians, make_lattice_embedding_module, make_lattice_module_from_linear
+
+    t0 = time.time()
+    patterns = cfg.get("patterns")
+    if patterns is None:
+        patterns = list(_TEXT_LINEAR_PATTERNS)
+    patterns = _as_list(patterns)
+    target_modules = cfg.get("target_modules")
+    if target_modules is not None:
+        target_set = set(_as_list(target_modules))
+    else:
+        target_set = None
+
+    include_visual = bool(cfg.get("include_visual", False))
+    ex = [r"embed_tokens", r"lm_head"]
+    if not include_visual:
+        ex += [r"visual", r"vision"]
+    ex += _as_list(cfg.get("exclude_patterns"))
+
+    min_dim = int(cfg.get("min_dim", 256))
+    method = str(cfg.get("method", "gptq"))
+    base_residual = bool(cfg.get("residual", False))
+    scale2_div = float(cfg.get("scale2_div", 8.0))
+    target_norm2 = float(cfg.get("target_norm2", 210.0))
+    damp_pct = float(cfg.get("damp_pct", 0.05))
+    max_calib_tokens = int(cfg.get("max_calib_tokens", 98304))
+    micro_batch_tokens = int(cfg.get("micro_batch_tokens", 16384))
+
+    res_pats = [re.compile(p) for p in _as_list(cfg.get("residual_patterns"))]
+    one_pats = [re.compile(p) for p in _as_list(cfg.get("one_code_patterns"))]
+    res_layers = _parse_int_set(cfg.get("residual_layers"))
+    one_layers = _parse_int_set(cfg.get("one_code_layers"))
+    visual_residual = bool(cfg.get("visual_residual", True))
+
+    def decide_residual(name: str, default_val: bool) -> bool:
+        r = bool(default_val)
+        li = _layer_idx_of(name)
+        if any(p.search(name) for p in res_pats):
+            r = True
+        if res_layers is not None and (res_layers == "all" or (li is not None and li in res_layers)):
+            r = True
+        if any(p.search(name) for p in one_pats):
+            r = False
+        if one_layers is not None and (one_layers == "all" or (li is not None and li in one_layers)):
+            r = False
+        return r
+
+    layer_indices = _get_layer_indices_from_cfg(cfg)
+    cands = find_eligible_linears(
+        model, patterns=patterns, exclude_patterns=ex, layer_indices=layer_indices,
+    )
+    if target_set is not None:
+        cands = [(n, m) for n, m in cands if n in target_set]
+    filtered = []
+    skipped_small = []
+    for n, m in cands:
+        if min(int(m.in_features), int(m.out_features)) < min_dim or int(m.in_features) % 16 != 0:
+            skipped_small.append(n)
+            continue
+        filtered.append((n, m))
+    filtered.sort(key=lambda x: x[0])
+
+    include_lm_head = bool(cfg.get("include_lm_head", False))
+    include_embed_tokens = bool(cfg.get("include_embed_tokens", False))
+    share_embed_lm_head = bool(cfg.get("share_embed_lm_head", True))
+    lm_head_method = str(cfg.get("lm_head_method", method))
+    lm_head_residual_cfg = cfg.get("lm_head_residual", None)
+    embed_residual_cfg = cfg.get("embed_residual", None)
+    embed_target_norm2 = float(cfg.get("embed_target_norm2", target_norm2))
+
+    emb_mod = model.get_input_embeddings() if include_embed_tokens else None
+    emb_name = None
+    lm_mod = model.get_output_embeddings() if include_lm_head else None
+    lm_name = None
+    is_tied = False
+    if emb_mod is not None:
+        for n, m in model.named_modules():
+            if m is emb_mod:
+                emb_name = n
+                break
+    if include_lm_head or include_embed_tokens:
+        for n, m in model.named_modules():
+            if n == "lm_head" or (lm_name is None and isinstance(m, nn.Linear) and emb_mod is not None
+                                   and m.out_features == emb_mod.weight.shape[0] and m.in_features == emb_mod.weight.shape[1]
+                                   and not n.startswith("model.")):
+                lm_name = n
+                lm_mod = m
+                break
+    if include_lm_head and lm_mod is None:
+        raise ValueError("lm_head not found for include_lm_head=True")
+    if emb_mod is not None and lm_mod is not None:
+        is_tied = bool(
+            getattr(model.config, "tie_word_embeddings", False)
+            or (hasattr(lm_mod, "weight") and hasattr(emb_mod, "weight")
+                and lm_mod.weight is emb_mod.weight)
+            or (hasattr(lm_mod, "weight") and lm_mod.weight.data_ptr() == emb_mod.weight.data_ptr()
+                and lm_mod.weight.numel() > 0)
+        )
+    share_lm = bool(include_lm_head and include_embed_tokens and share_embed_lm_head and is_tied and lm_name != emb_name)
+
+    # Determine which names need Hessians
+    need_gptq = (method == "gptq")
+    h_names = [n for n, _ in filtered if method == "gptq"]
+    if include_lm_head and not share_lm and lm_head_method == "gptq" and "lm_head" not in h_names:
+        # lm_name is usually 'lm_head'
+        h_names.append(lm_name)
+    h_cpu: Dict[str, torch.Tensor] = {}
+    tok_counts: Dict[str, int] = {}
+    if need_gptq and h_names and len(batches) > 0:
+        th = time.time()
+        h_cpu, tok_counts = collect_hessians(
+            model, batches, h_names, max_tokens=max_calib_tokens, micro_batch_tokens=micro_batch_tokens,
+        )
+        print(f"[stage_lattice] collected Hessians for {len(h_names)} modules in {time.time()-th:.1f}s", flush=True)
+
+    reports = []
+    for name, lin in filtered:
+        r_def = visual_residual if ("visual" in name or "vision" in name) else base_residual
+        r = decide_residual(name, r_def)
+        tok_c = tok_counts.get(name, 0)
+        H_use = None
+        used_method = "rtn"
+        if method == "gptq" and name in h_cpu and tok_c >= max(1024, lin.in_features // 2):
+            H_use = h_cpu[name]
+            used_method = "gptq"
+        mod, info = make_lattice_module_from_linear(
+            lin, H_use, residual=r, target_norm2=target_norm2, scale2_div=scale2_div,
+            damp_pct=damp_pct, method=used_method,
+        )
+        mod.train(lin.training)
+        set_module_by_name(model, name, mod)
+        reports.append({
+            "name": name, "skipped": False, "method_used": used_method,
+            "residual": bool(mod.residual), "calib_tokens": tok_c,
+            "rel_frob_error": info["rel_frob_error"],
+            "old_numel": int(lin.in_features * lin.out_features),
+            "stored_bytes": int(mod.storage_stats()["stored_bytes"]),
+        })
+
+    # Embedding + lm_head (only after linear GPTQ is done so original weights were used)
+    embed_done = False
+    if include_embed_tokens and emb_mod is not None and isinstance(emb_mod, nn.Embedding):
+        eres = bool(embed_residual_cfg) if embed_residual_cfg is not None else base_residual
+        le, info_e = make_lattice_embedding_module(
+            emb_mod, residual=eres, target_norm2=embed_target_norm2, scale2_div=scale2_div,
+        )
+        set_module_by_name(model, emb_name, le)
+        reports.append({
+            "name": emb_name, "skipped": False, "method_used": "rtn_embed",
+            "residual": eres, "rel_frob_error": info_e.get("rel_frob_error"),
+            "stored_bytes": int(le.storage_stats()["stored_bytes"]),
+        })
+        embed_done = True
+
+    if include_lm_head and lm_mod is not None and isinstance(lm_mod, nn.Linear):
+        if share_lm:
+            emb_lattice_mod = model.get_submodule(emb_name)
+            lml = iv.LatticeLinear(
+                int(emb_lattice_mod.in_features), int(emb_lattice_mod.out_features),
+                group_size=16, residual=emb_lattice_mod.residual, scale2_div=emb_lattice_mod.scale2_div,
+                bias=lm_mod.bias is not None, weight_dtype=emb_lattice_mod.weight_dtype, device=emb_lattice_mod.codes.device,
+            )
+            if lm_mod.bias is not None:
+                lml.bias.data.copy_(lm_mod.bias.detach().to(device=lml.codes.device, dtype=emb_lattice_mod.weight_dtype))
+            lml.share_storage_from(emb_lattice_mod, source_name=emb_name)
+            set_module_by_name(model, lm_name, lml)
+            reports.append({
+                "name": lm_name, "skipped": False, "method_used": "shared_from_embed",
+                "residual": lml.residual, "shared_from": emb_name,
+                "stored_bytes": 0,  # non-owning shared
+            })
+        else:
+            lres = bool(lm_head_residual_cfg) if lm_head_residual_cfg is not None else base_residual
+            tok_c = tok_counts.get(lm_name, 0)
+            use_h = lm_name in h_cpu and tok_c >= max(1024, lm_mod.in_features // 2) and lm_head_method == "gptq"
+            lmod, info_l = make_lattice_module_from_linear(
+                lm_mod, h_cpu.get(lm_name) if use_h else None, residual=lres,
+                target_norm2=target_norm2, scale2_div=scale2_div, damp_pct=damp_pct,
+                method="gptq" if use_h else "rtn",
+            )
+            set_module_by_name(model, lm_name, lmod)
+            reports.append({
+                "name": lm_name, "skipped": False,
+                "method_used": "gptq" if use_h else "rtn", "residual": lres,
+                "rel_frob_error": info_l["rel_frob_error"],
+                "stored_bytes": int(lmod.storage_stats()["stored_bytes"]),
+            })
+
+    done = [m for m in reports if not m.get("skipped")]
+    n_gptq = sum(1 for m in done if m["method_used"] == "gptq")
+    n_rtn = sum(1 for m in done if m["method_used"].startswith("rtn"))
+    old_b = sum(int(2 * m["old_numel"]) for m in done if "old_numel" in m)
+    new_b = sum(m["stored_bytes"] for m in done)
+    return {
+        "stage": "lattice",
+        "config": {k: v for k, v in cfg.items()},
+        "modules": reports,
+        "lattice_modules": len(done),
+        "gptq_modules": n_gptq,
+        "rtn_modules": n_rtn,
+        "skipped_small_count": len(skipped_small),
+        "mean_rel_frob_error": (
+            sum(m["rel_frob_error"] for m in done if m.get("rel_frob_error") is not None)
+            / max(1, sum(1 for m in done if m.get("rel_frob_error") is not None))
+        ),
+        "total_old_linear_bytes": old_b,
+        "total_new_bytes": new_b,
+        "honesty_note": (
+            "Lattice Z^16 ||z||^2<=280 codes: one int64 code integer per 16 weights per code vector "
+            "(1 code = 4.0 bits/weight + row fp16 scale; 2-code residual s1/scale2_div = ~8 bits/weight). "
+            "Stored params count integer codes + scales (non-owning tied lm_head excluded). "
+            "Runtime dense weight cache is not counted in stored_bytes."
+        ),
+        "elapsed_s": time.time() - t0,
+    }
+
+
+@torch.no_grad()
+def stage_quant_gptq(
+    model: nn.Module,
+    batches: Sequence[torch.Tensor],
+    cfg: Dict[str, Any],
+    context: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Packed symmetric int4 group quantization with GPTQ compensation (comparison/fallback)."""
+    from .gptq import collect_hessians, make_int4_group_module
+
+    t0 = time.time()
+    patterns = _as_list(cfg.get("patterns")) or [
+        r"self_attn\.(q_proj|k_proj|v_proj|o_proj)$",
+        r"linear_attn\.(in_proj_qkv|in_proj_z|out_proj)$",
+        r"mlp\.(gate_proj|up_proj|down_proj)$",
+    ]
+    ex = [r"embed_tokens", r"lm_head"] + _as_list(cfg.get("exclude_patterns"))
+    min_dim = int(cfg.get("min_dim", 256))
+    group_size = int(cfg.get("group_size", 128))
+    damp_pct = float(cfg.get("damp_pct", 0.01))
+    method = str(cfg.get("method", "gptq"))
+    mse_clip = bool(cfg.get("mse_clip", True))
+    max_calib_tokens = int(cfg.get("max_calib_tokens", 98304))
+    micro_batch_tokens = int(cfg.get("micro_batch_tokens", 16384))
+
+    layer_indices = _get_layer_indices_from_cfg(cfg)
+    cands = find_eligible_linears(model, patterns=patterns, exclude_patterns=ex, layer_indices=layer_indices)
+    filtered = sorted(
+        [(n, m) for n, m in cands
+         if min(int(m.in_features), int(m.out_features)) >= min_dim and int(m.in_features) % group_size == 0],
+        key=lambda x: x[0],
+    )
+    names = [n for n, _ in filtered]
+    h_cpu, tok_counts = {}, {}
+    if method == "gptq" and names and len(batches) > 0:
+        h_cpu, tok_counts = collect_hessians(
+            model, batches, names, max_tokens=max_calib_tokens, micro_batch_tokens=micro_batch_tokens,
+        )
+    reports = []
+    for name, lin in filtered:
+        use_h = method == "gptq" and name in h_cpu and tok_counts.get(name, 0) >= max(1024, lin.in_features // 2)
+        qm, info = make_int4_group_module(
+            lin, h_cpu.get(name) if use_h else None, group_size=group_size,
+            damp_pct=damp_pct, mse_clip=mse_clip,
+        )
+        qm.train(lin.training)
+        set_module_by_name(model, name, qm)
+        stt = qm.storage_stats()
+        reports.append({
+            "name": name, "method_used": "gptq" if use_h else "rtn",
+            "rel_frob_error": info["rel_frob_error"], "stored_bytes": int(stt["stored_bytes"]),
+            "old_bytes": int(lin.weight.numel() * lin.weight.element_size()),
+        })
+    old_b = sum(r["old_bytes"] for r in reports)
+    new_b = sum(r["stored_bytes"] for r in reports)
+    return {
+        "stage": "quant_gptq_int4",
+        "config": dict(cfg),
+        "modules": reports,
+        "quantized_modules": len(reports),
+        "mean_rel_frob_error": (sum(r["rel_frob_error"] for r in reports) / len(reports)) if reports else None,
+        "total_old_bytes": old_b,
+        "total_new_bytes": new_b,
+        "elapsed_s": time.time() - t0,
+    }
+
 STAGE_REGISTRY: Dict[str, Callable[..., Dict[str, Any]]] = {
     "prune_mlp": stage_prune_mlp,
     "ffn_pruning": stage_prune_mlp,
@@ -960,6 +1288,10 @@ STAGE_REGISTRY: Dict[str, Callable[..., Dict[str, Any]]] = {
     "vq": stage_vq,
     "vq_permutation": stage_vq,
     "quant_int8": stage_quant_int8,
+    "lattice": stage_lattice,
+    "quant_lattice": stage_lattice,
+    "quant_gptq": stage_quant_gptq,
+    "quant_gptq_int4": stage_quant_gptq,
     "distill": stage_distill,
     "distill_recover": stage_distill,
 }

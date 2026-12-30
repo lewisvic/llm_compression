@@ -10,7 +10,7 @@ import torch
 import torch.nn as nn
 
 from . import interventions as iv
-from .lattice import compute_cholesky_hinv, encode_gptq_lattice, encode_rtn_row_scale, lattice_rank
+from .lattice import compute_cholesky_hinv, encode_gptq_lattice_groups, encode_rtn_row_scale, lattice_rank
 from .model_utils import get_module_by_name
 
 
@@ -64,7 +64,9 @@ def collect_hessians(
     for name in h_cpu.keys():
         handles.append(model.get_submodule(name).register_forward_pre_hook(make_hook(name)))
 
-    base_mod = model.get_base_model()  # inner Qwen3_5Model (has last_hidden_state)
+    base_mod = getattr(model, "model", None)
+    if base_mod is None or not isinstance(base_mod, nn.Module):
+        base_mod = getattr(model, "base_model", model)
     if base_mod is model:
         base_mod = model
     t_len = seqs.shape[1]
@@ -108,7 +110,7 @@ def make_int4_group_module(
     out_f, in_f = linear.out_features, linear.in_features
     W = linear.weight.detach().to(device=dev, dtype=torch.float32).clone()
     w_dtype_orig = linear.bias.dtype if linear.bias is not None else weight_dtype
-    qm = iv.GroupInt4Linear(in_f, out_f, group_size=group_size, bias=linear.bias is not None, weight_dtype=w_dtype_orig)
+    qm = iv.GroupInt4Linear(in_f, out_f, group_size=group_size, bias=linear.bias is not None, weight_dtype=w_dtype_orig, device=dev)
     if linear.bias is not None:
         qm.bias.data.copy_(linear.bias.detach().to(device=dev, dtype=w_dtype_orig))
 
@@ -141,7 +143,7 @@ def make_int4_group_module(
             Q[:, g0:g1] = q
     else:
         C = compute_cholesky_hinv(H_cpu, dev, damp_pct=damp_pct)
-        Wg_all = W
+        Wg_all = W.clone()
         for j in range(in_f):
             gidx = j // gs
             if j % gs == 0:
@@ -197,9 +199,9 @@ def make_lattice_module_from_linear(
     use_gptq = (method == "gptq" and H_cpu is not None and in_f % 16 == 0)
     if use_gptq:
         C = compute_cholesky_hinv(H_cpu, dev, damp_pct=damp_pct)
-        c1, s1, c2, s2 = encode_gptq_lattice(
+        c1, s1, c2, s2 = encode_gptq_lattice_groups(
             W, C, target_norm2=target_norm2, residual=residual,
-            scale2_div=scale2_div, budget_alpha=budget_alpha, weight_dtype=w_dtype,
+            scale2_div=scale2_div, weight_dtype=w_dtype,
         )
         del C
     else:

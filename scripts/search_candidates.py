@@ -45,7 +45,7 @@ def main(argv=None):
                    help="Optional override for MMLU relative drop (LiveBench keeps tier policy unless strict).")
     p.add_argument("--dtype", default="bfloat16")
     p.add_argument("--calib-file", default=None, help="Pre-tokenized calibration tensor .pt (default data/calib_heldout.pt)")
-    p.add_argument("--calib-batches", type=int, default=16, help="Number of calibration batches of shape (calib-batch-size, 256)")
+    p.add_argument("--calib-batches", type=int, default=64, help="Number of calibration batches of shape (calib-batch-size, 256)")
     p.add_argument("--calib-batch-size", type=int, default=8)
     p.add_argument("--no-calib", action="store_true")
     args = p.parse_args(argv)
