@@ -613,6 +613,36 @@ class GroupInt8Linear(nn.Module):
             ],
         }
 
+
+class _LatticeRowScaleLinearFn(torch.autograd.Function):
+    """Linear y = x W^T with W = (s1_f16 / div) * Q for fixed integer matrix Q.
+
+    Avoids saving dense W for backward and avoids computing grad_W. Computes exact
+    grad_s (STE through fp16 scale cast) and grad_x with one-layer transient buffers.
+    """
+    @staticmethod
+    def forward(ctx, x, Q_int16, s_fp32, scale_div: float):
+        s_f = (s_fp32.to(torch.float16).float() / float(scale_div)).unsqueeze(1)
+        w = (Q_int16.to(device=x.device).float() * s_f).to(x.dtype)
+        ctx.save_for_backward(x, Q_int16, s_fp32)
+        ctx.scale_div = float(scale_div)
+        ctx.w_dtype = x.dtype
+        return torch.nn.functional.linear(x, w)
+
+    @staticmethod
+    def backward(ctx, grad_out):
+        x, Q_int16, s_fp32 = ctx.saved_tensors
+        sd = ctx.scale_div
+        s_f = (s_fp32.to(torch.float16).float() / sd).unsqueeze(1)
+        w = (Q_int16.to(device=x.device).float() * s_f).to(ctx.w_dtype)
+        go2 = grad_out.reshape(-1, grad_out.shape[-1])
+        x2 = x.reshape(-1, x.shape[-1])
+        grad_x = grad_out.matmul(w) if ctx.needs_input_grad[0] else None
+        gw = go2.to(ctx.w_dtype).T @ x2.to(ctx.w_dtype)  # (out_f, in_f) bf16 tensor-core GEMM
+        gs = (gw.float() * Q_int16.to(device=gw.device).float()).sum(dim=1) / sd
+        return grad_x, None, gs.to(s_fp32.dtype), None
+
+
 class LatticeLinear(nn.Module):
     """16D lattice-coded linear layer (blog Step 9 + optional Step 11 residual code).
 
@@ -723,6 +753,10 @@ class LatticeLinear(nn.Module):
         return w_out
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        Q_tr = getattr(self, "_Q_train", None)
+        if Q_tr is not None and self.scales.requires_grad and torch.is_grad_enabled():
+            y = _LatticeRowScaleLinearFn.apply(x, Q_tr, self.scales, float(getattr(self, "_train_scale_div", self.scale2_div)))
+            return y + self.bias if self.bias is not None else y
         w = self.dense_weight()
         if w.dtype != x.dtype:
             w = w.to(x.dtype)
@@ -1671,10 +1705,25 @@ def recover_lattice_scales(
     # Prepare trainable scales as temporary fp32 registered buffers on LatticeLinear modules
     scale_bufs: List[Tuple[nn.Module, torch.Tensor]] = []
     scale_params: List[torch.Tensor] = []
+    from .lattice import lattice_unrank, get_lattice_table
+    table_t, _ = get_lattice_table(dev)
     for mod in model.modules():
         if isinstance(mod, LatticeLinear):
             mod.invalidate_cache()
-            # Reassign buffer scales as fp32 leaf tensor with requires_grad=True
+            Di = int(round(float(mod.scale2_div)))
+            z1 = lattice_unrank(mod.codes.detach().reshape(-1), table=table_t).reshape(mod.out_features, mod.in_features).float()
+            if mod.codes2 is not None:
+                z2 = lattice_unrank(mod.codes2.detach().reshape(-1), table=table_t).reshape(mod.out_features, mod.in_features).float()
+                comb = z1 * Di + z2
+                actual_sd = float(Di)
+            else:
+                comb = z1
+                actual_sd = 1.0
+            q_dtype = torch.int16 if comb.abs().max().item() < 32000 else torch.float16
+            Q_int = comb.to(q_dtype).to(device=dev).contiguous()
+            del z1, comb
+            mod._Q_train = Q_int
+            mod._train_scale_div = actual_sd
             s_fp32 = mod.scales.detach().to(device=dev, dtype=torch.float32).clone()
             mod.scales = s_fp32  # replaces entry in _buffers
             mod.scales.requires_grad_(True)
@@ -1701,6 +1750,28 @@ def recover_lattice_scales(
     opt = torch.optim.AdamW(param_groups, weight_decay=0.0, eps=1e-8)
     was_training = model.training
     model.eval()
+
+    # Wrap decoder layers in activation checkpointing so linear_attn reference fallbacks
+    # (chunk_gated_delta_rule / causal_conv1d PyTorch loops) do not store all recurrence intermediates.
+    from .model_utils import find_decoder_layers
+    import torch.utils.checkpoint as _torch_ckpt
+    orig_layer_forwards = []
+    for _lidx, _lname, _lmod in find_decoder_layers(model):
+        orig_f = _lmod.forward
+        orig_layer_forwards.append((_lmod, orig_f))
+
+        def make_ckpt_forward(of):
+            def ckpt_forward(*args, **kwargs):
+                if torch.is_grad_enabled() and len(args) > 0 and isinstance(args[0], torch.Tensor) and args[0].requires_grad:
+                    x_t = args[0]
+                    rest_a = args[1:]
+                    return _torch_ckpt.checkpoint(
+                        lambda t: of(t, *rest_a, **kwargs), x_t, use_reentrant=False
+                    )
+                return of(*args, **kwargs)
+            return ckpt_forward
+
+        _lmod.forward = make_ckpt_forward(orig_f)
 
     # Capture student input to lm_head
     s_hid_box: List[torch.Tensor] = []
@@ -1788,9 +1859,13 @@ def recover_lattice_scales(
                       f"hid_rel={rec['hid_rel']:.5f} wrong_frac={rec['wrong_frac']:.3f} elapsed={time.time()-t0:.1f}s", flush=True)
     finally:
         h_handle.remove()
+        for _lmod, orig_f in orig_layer_forwards:
+            _lmod.forward = orig_f
         # Restore fp16 scales as non-grad buffers and clear optimizer graph state
         with torch.no_grad():
             for mod, sbuf in scale_bufs:
+                if getattr(mod, "_Q_train", None) is not None:
+                    mod._Q_train = None
                 s16 = sbuf.detach().to(dtype=torch.float16)
                 mod.scales = s16
                 mod.scales.requires_grad_(False)
