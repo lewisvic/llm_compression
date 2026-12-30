@@ -22,7 +22,8 @@ def main(argv):
         g = d.get("guardrail", {})
         name = Path(p).stem
         mmlu = sc.get("mmlu_pro")
-        mmlu_s = f"{mmlu:.4f} ({int(round(mmlu*2000)) if mmlu is not None else '-'}/2000)" if mmlu is not None else "-"
+        n_q = ((d.get("results") or {}).get("mmlu_pro") or {}).get("count") or md.get("limit") or 2000
+        mmlu_s = f"{mmlu:.4f} ({int(round(mmlu*n_q))}/{n_q})" if mmlu is not None else "-"
         lb = sc.get("livebench")
         lb_s = f"{lb:.4f}" if lb is not None else "-"
         cats = " ".join(f"{k.split('/')[-1][:4]}={sc[k]:.3f}" for k in sorted(sc) if k.startswith("livebench/"))
