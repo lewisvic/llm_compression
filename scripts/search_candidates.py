@@ -29,6 +29,7 @@ def main(argv=None):
     p.add_argument("--model", required=True)
     p.add_argument("--stages", required=True)
     p.add_argument("--output", required=True)
+    p.add_argument("--save-checkpoint", default=None, help="Optional directory to save compressed checkpoint via save_compressed_checkpoint")
     p.add_argument("--data-dir", default=str(Path(__file__).resolve().parent.parent / "data"))
     p.add_argument("--benchmarks", default="mmlu_pro,livebench")
     p.add_argument("--limit", type=int, default=None)
@@ -110,6 +111,21 @@ def main(argv=None):
         stage_reports.append(summary)
         print(f"[search] stage done in {summary['elapsed_s']:.1f}s: {summary}", flush=True)
 
+    checkpoint_info = None
+    if args.save_checkpoint:
+        from harness.pipeline import save_compressed_checkpoint
+        for mod in model.modules():
+            if hasattr(mod, "invalidate_cache"):
+                mod.invalidate_cache()
+        saved_manifest = save_compressed_checkpoint(model, args.save_checkpoint, extra={"stages": stage_list})
+        checkpoint_info = {
+            "dir": args.save_checkpoint,
+            "state_dict_file_bytes": saved_manifest.get("state_dict_file_bytes"),
+            "accounting_stored_bytes": saved_manifest.get("accounting", {}).get("stored_bytes"),
+            "accounting_stored_params": saved_manifest.get("accounting", {}).get("stored_params"),
+        }
+        print(f"[search] saved checkpoint to {args.save_checkpoint} (state_dict bytes={checkpoint_info['state_dict_file_bytes']})", flush=True)
+
     acct = st.account_model(model)
     with open(args.baseline_json) as f:
         base_raw = json.load(f)
@@ -144,9 +160,11 @@ def main(argv=None):
             "final_accounting": {k: v for k, v in acct.items() if k != "custom_modules"},
             "final_accounting_summary": final_summary,
             "stage_reports": stage_reports,
+            "checkpoint_info": checkpoint_info,
         },
         "results": results,
         "overall": {b: {"count": r["count"], "accuracy": r["accuracy"]} for b, r in results.items()},
+        "checkpoint_info": checkpoint_info,
     }
     scores = {}
     if "mmlu_pro" in results:

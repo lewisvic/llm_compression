@@ -75,7 +75,7 @@
 - In-memory candidate eval (fast, no checkpoint): `scripts/search_candidates.py`
   - `--stages ... --baseline-json results/baseline_4b_tier1.json --guardrail-tier mmlu_only|tier1 --benchmarks mmlu_pro[,livebench] --mmlu-file mmlu_pro_2000.jsonl --livebench-file livebench_200.jsonl --batch-size 8 --calib-batches 64 --calib-batch-size 8`
   - Parallel on 2 GPUs: run two processes with `CUDA_VISIBLE_DEVICES=0` / `1` (each uses `--device cuda:0`). Always use absolute paths or `cd` inside each subshell (beware `A && B & C &` precedence).
-- Checkpointed eval (final verification through reload): save via `save_compressed_checkpoint(model, dir)` then `python -m harness.eval_compressed --checkpoint ... --baseline-json ... --guardrail --guardrail-tier strict --mmlu-file ... --livebench-file ...` (see `harness/eval_compressed.py --help` for exact flag names).
+- Checkpointed eval (final verification through reload): save via `save_compressed_checkpoint(model, dir)` then `python -m harness.eval_compressed --checkpoint <dir> --model-dir models/Qwen3.5-4B --baseline-json <base.json> --guardrail --guardrail-tier strict --mmlu-file ... --livebench-file ... --batch-size 8 --output <eval.json>` (see `harness/eval_compressed.py --help` for exact flag names).
 - Tier baselines: `python scripts/run_tier_baseline.py --model ... --mmlu-file ... --livebench-file ... --batch-size 8` (4B; 4 for 9B). Use `strict` baseline splits disjoint from calibration before final `strict` claims.
 
 ## 8. Dead ends (do not retry)
