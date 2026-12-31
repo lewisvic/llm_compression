@@ -827,17 +827,85 @@ def score_instruction_following(row: dict[str, Any], response: str) -> tuple[flo
 # ---------------------------------------------------------------------------
 
 
+_LCB_FUNCTIONAL_IMPORTS = (
+    "from string import *\n"
+    "from re import *\n"
+    "from datetime import *\n"
+    "from collections import *\n"
+    "from heapq import *\n"
+    "from bisect import *\n"
+    "from copy import *\n"
+    "from math import *\n"
+    "from random import *\n"
+    "from statistics import *\n"
+    "from itertools import *\n"
+    "from functools import *\n"
+    "from operator import *\n"
+    "from io import *\n"
+    "from sys import *\n"
+    "from json import *\n"
+    "from builtins import *\n"
+    "from typing import *\n"
+    "import string\n"
+    "import re\n"
+    "import datetime\n"
+    "import collections\n"
+    "import heapq\n"
+    "import bisect\n"
+    "import copy\n"
+    "import math\n"
+    "import random\n"
+    "import statistics\n"
+    "import itertools\n"
+    "import functools\n"
+    "import operator\n"
+    "import io\n"
+    "import sys\n"
+    "import json\n"
+    "sys.setrecursionlimit(50000)\n\n"
+)
+
+
+def _strip_think_preserve_indent(text: str) -> str:
+    """Remove <think>...</think> blocks while preserving leading indentation of the first code line."""
+    if not text:
+        return ""
+    text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL)
+    if "</think>" in text:
+        text = text.rsplit("</think>", 1)[-1]
+    text = re.sub(r"^\s*<think>\s*", "", text)
+    return re.sub(r"^(?:[ \t]*\r?\n)+", "", text).rstrip()
+
+
 def extract_code(response: str) -> str:
-    text = strip_think(response)
+    text = _strip_think_preserve_indent(response)
     # Prefer last fenced python code block, then any fenced block.
-    blocks = re.findall(r"```(?:python|py|Python)?\s*\n(.*?)```", text, flags=re.DOTALL)
+    # Preserve leading indentation on the first line (required for coding_completion).
+    blocks = re.findall(r"```(?:python3?|py|Python3?)?[ \t]*\r?\n(.*?)```", text, flags=re.DOTALL)
     if blocks:
-        return blocks[-1].strip()
+        return re.sub(r"^(?:[ \t]*\r?\n)+", "", blocks[-1]).rstrip()
     # If only opening fence, take text after it.
-    m = re.search(r"```(?:python|py|Python)?\s*\n(.*)$", text, flags=re.DOTALL)
+    m = re.search(r"```(?:python3?|py|Python3?)?[ \t]*\r?\n(.*)$", text, flags=re.DOTALL)
     if m:
-        return m.group(1).strip()
-    return text.strip()
+        return re.sub(r"^(?:[ \t]*\r?\n)+", "", m.group(1)).rstrip()
+    # Single-backtick inline snippet fallback (matches official LiveBench extraction_utils).
+    stripped = text.strip()
+    if len(stripped) > 1 and stripped[0] == "`" and stripped[-1] == "`" and "```" not in stripped:
+        return stripped[1:-1]
+    return text
+
+
+def _with_functional_imports(code: str) -> str:
+    """Prepend LiveCodeBench's standard LeetCode imports while keeping __future__ imports first."""
+    lines = code.splitlines(keepends=True)
+    future_lines = []
+    rest_lines = []
+    for ln in lines:
+        if re.match(r"^[ \t]*from\s+__future__\s+import\b", ln):
+            future_lines.append(ln)
+        else:
+            rest_lines.append(ln)
+    return "".join(future_lines) + _LCB_FUNCTIONAL_IMPORTS + "".join(rest_lines)
 
 
 def _find_function_name(code: str) -> Optional[str]:
@@ -904,7 +972,8 @@ def run_public_test(code: str, test: dict[str, Any], fn_name: Optional[str], tim
     tmpdir = tempfile.mkdtemp(prefix="lbeval_")
     try:
         sol_path = Path(tmpdir) / "solution.py"
-        sol_path.write_text(code, encoding="utf-8")
+        sol_code = _with_functional_imports(code) if testtype == "functional" else code
+        sol_path.write_text(sol_code, encoding="utf-8")
         if testtype == "functional":
             input_str = str(test.get("input", ""))
             arg_lines = [ln for ln in input_str.strip().split("\n") if ln.strip()]
@@ -970,16 +1039,37 @@ def run_public_test(code: str, test: dict[str, Any], fn_name: Optional[str], tim
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
+def _assemble_coding_solution(row: dict[str, Any], extracted_code: str) -> tuple[str, bool]:
+    """Prepend row['partial_solution'] for completion tasks (mirrors official LiveBench coding scorer)."""
+    partial = row.get("partial_solution") or ""
+    if not partial:
+        return extracted_code, False
+    if extracted_code.startswith(partial):
+        return extracted_code, False
+    ps_norm = "\n".join(ln.rstrip() for ln in partial.splitlines()).strip()
+    code_norm = "\n".join(ln.rstrip() for ln in extracted_code.splitlines()).strip()
+    if ps_norm and code_norm.startswith(ps_norm):
+        return extracted_code, False
+    # If the model ignored completion instructions and emitted a full standalone `class Solution`
+    # implementing the same method, avoid prepending a broken partial prefix.
+    ps_fn = _find_function_name(partial)
+    code_fn = _find_function_name(extracted_code)
+    if ps_fn and code_fn == ps_fn and re.search(r"^\s*class\s+Solution\b", extracted_code, flags=re.MULTILINE):
+        return extracted_code, False
+    return partial + "\n" + extracted_code, True
+
+
 def score_coding(row: dict[str, Any], response: str) -> tuple[float, dict[str, Any]]:
-    code = extract_code(response)
+    extracted = extract_code(response)
     try:
         tests = json.loads(row.get("public_test_cases") or "[]")
     except Exception:
         tests = []
-    if not code.strip():
+    if not extracted.strip():
         return 0.0, {"parsed_answer": {"extracted_code": ""}, "n_tests": len(tests), "method": "public_tests"}
     if not tests:
-        return 0.0, {"parsed_answer": {"extracted_code": code[:500]}, "n_tests": 0, "method": "public_tests", "error": "no_public_tests"}
+        return 0.0, {"parsed_answer": {"extracted_code": extracted[:500]}, "n_tests": 0, "method": "public_tests", "error": "no_public_tests"}
+    code, used_partial = _assemble_coding_solution(row, extracted)
     fn_name = _find_function_name(code)
     # Limit to first 5 public tests to keep runtime bounded.
     tests = tests[:5]
@@ -992,7 +1082,13 @@ def score_coding(row: dict[str, Any], response: str) -> tuple[float, dict[str, A
         details.append(msg[:200])
     score = passed / len(tests)
     return float(score), {
-        "parsed_answer": {"extracted_code": code[:500], "passed": passed, "total": len(tests), "fn_name": fn_name},
+        "parsed_answer": {
+            "extracted_code": extracted[:500],
+            "passed": passed,
+            "total": len(tests),
+            "fn_name": fn_name,
+            "used_partial_solution": used_partial,
+        },
         "details": details,
         "method": "public_test_execution_best_effort",
     }

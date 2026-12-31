@@ -740,11 +740,12 @@ class LatticeLinear(nn.Module):
         return w.reshape(nr, self.in_features)
 
     def dense_weight(self) -> torch.Tensor:
-        if not torch.is_grad_enabled() and self._cache is not None:
+        need_grad = bool(torch.is_grad_enabled() and self.scales.requires_grad)
+        if not need_grad and self._cache is not None:
             return self._cache
         w = torch.empty((self.out_features, self.in_features), dtype=self.weight_dtype, device=self.codes.device)
         rows_per_chunk = max(1, min(self.out_features, 32768 // max(1, self.n_groups)))
-        if torch.is_grad_enabled():
+        if need_grad:
             chunks = []
             for r0 in range(0, self.out_features, rows_per_chunk):
                 r1 = min(self.out_features, r0 + rows_per_chunk)
@@ -1718,9 +1719,9 @@ def recover_lattice_scales(
     alpha_params: List[torch.Tensor] = []
     from .lattice import lattice_unrank, get_lattice_table
     table_t, _ = get_lattice_table(dev)
-    for mod in model.modules():
+    for mname, mod in model.named_modules():
         if isinstance(mod, LatticeLinear):
-            if getattr(mod, "_non_owning_shared", False):
+            if getattr(mod, "_non_owning_shared", False) or "visual" in mname.lower() or "vision" in mname.lower():
                 mod.invalidate_cache()
                 continue
             mod.invalidate_cache()

@@ -27,31 +27,42 @@ Official thinking protocol (`mmlu_pro_100.jsonl` + `livebench_100.jsonl`, `B=32`
 | Metric | Old Non-Thinking (`baseline_4b`) | **Thinking Mode (`baseline_4b_thinking_100`)** | Notes |
 |---|---:|---:|---|
 | **MMLU-Pro-100** | 0.5500 *(tier1: 0.4725)* | **0.7200** | 92% `</think>` closure, med 5,234 tok, 709.5s |
-| **LiveBench-100 Overall** | 0.1614 *(tier1: 0.2375)* | **0.5700** | 76% `</think>` closure, med 6,804 tok, 899.4s |
+| **LiveBench-100 Overall** | 0.1614 *(tier1: 0.2375)* | **0.5900** | 76% `</think>` closure, med 6,804 tok, 899.4s *(re-scored after `coding_completion` fix)* |
 | — `reasoning` (n=20) | 0.0000 | **0.7000** | `web_of_lies_v2`: **1.00**, `zebra_puzzle`: **1.00**, `spatial`: 0.143 |
 | — `math` (n=20) | 0.0481 | **0.5500** | `AMPS_Hard`: **0.857**, `math_comp`: 0.571, `olympiad`: 0.167 |
 | — `instruction_following` (n=20) | 0.5288 | **0.8667** | `story_generation`: **1.00**, `simplify`/`summarize`: 0.867 |
 | — `language` (n=15) | 0.2192 | **0.4934** | `connections`: 0.550, `plot_unscrambling`: 0.530, `typos`: 0.400 |
-| — `coding` (n=10) | 0.2222 | **0.3000** | `LCB_generation`: **0.600**; **`coding_completion`: 0.000 (scorer bug — see below)** |
-| — `data_analysis` (n=15) | 0.2575 | **0.2847** | `tablejoin`: 0.454, `tablereformat`: 0.400; **`cta`: 0.000 (scorer issue — see below)** |
+| — `coding` (n=10) | 0.2222 | **0.5000** | `LCB_generation`: **0.600**, `coding_completion`: **0.400** *(fixed in `eval_benchmarks.py`!)* |
+| — `data_analysis` (n=15) | 0.2575 | **0.2847** | `tablejoin`: 0.454, `tablereformat`: 0.400, `cta`: 0.000 *(verified genuine 0/5, no scorer bug)* |
 
 *(Sanity check on first 32 MMLU items `results/mmlu_pro_32_thinking_fast.json`: 25/32 = **78.125%** after quote-parser fix, matching official 79.1%.)*
 
-**Two LiveBench scorer bugs spotted in `scripts/eval_benchmarks.py` (fixable offline on saved responses!):**
-1. `coding/coding_completion`: `score_coding` runs extracted body snippet directly without prepending the prompt's `partial_solution` function header → `IndentationError` on valid completions.
-2. `data_analysis/cta`: model outputs clean column-type strings (`total_est__fee`, `id`, etc.) yet `livebench_v1_official` returns `0.0` (`official_status: None`) — inspect expected `row` schema / answer formatting.
+**LiveBench scorer audit (COMPLETED):**
+- Fixed `coding/coding_completion` in `scripts/eval_benchmarks.py` (prepending `partial_solution`, preserving leading indentation in `_strip_think_preserve_indent`, and adding LiveCodeBench standard functional imports). Verified 9/9 test groups pass in `scripts/test_eval_scoring.py`, and re-scored `results/baseline_4b_thinking_100.json` offline (`scripts/rescore_livebench.py`): `coding 0.30 → 0.50`, overall `livebench 0.5700 → 0.5900`.
+- Verified `data_analysis/cta` has NO scorer bug (all 5 closed cleanly and picked wrong column class).
 
 ---
 
-## 2. First Thinking-Mode Compression Result (PASS!)
-Candidate runner: `scripts/eval_thinking_candidate.py`.
-**`results/candidates/think_4b_t2c_e1c_v1c.json`** (checkpoint saved at **`results/ckpt_4b_t2c_e1c_v1c`**):
-- **Stages**: All text linears 2-code GPTQ (`sequential=True, refit_scale_h=True`), tied `embed_tokens`/`lm_head` 1-code RTN shared, visual linears 1-code RTN (`max_calib_tokens=65536`, no recovery stage yet).
-- **MMLU-Pro-100 Thinking**: **0.7300 vs 0.7200 baseline (+1.39% rel, `PASS`!)**, `</think>` closure **93%**, shorter median thinking (**4,237** vs 5,234 tok).
+## 2. First Thinking-Mode Compression Result (MMLU PASS, LiveBench Diagnostic!)
+Candidate runner: `scripts/eval_thinking_candidate.py` & dual-GPU shard runner `scripts/run_dual_gpu_eval.py`.
+**`results/candidates/think_4b_t2c_e1c_v1c.json`** + **`results/candidates/think_4b_t2c_e1c_v1c_lb.json`** (checkpoint saved at **`results/ckpt_4b_t2c_e1c_v1c`**):
+- **Stages**: All text linears 2-code GPTQ (`sequential=True, refit_scale_h=True`, `scale2_div=8.0`), tied `embed_tokens`/`lm_head` **1-code RTN shared**, visual linears 1-code RTN (`max_calib_tokens=65536`, **no `stage_recover` yet**).
 - **Honest Storage Accounting**:
-  - **Stored bytes**: `9.079 GB → 4.110 GB` (**2.21× smaller**, `54.7%` reduction, `7.24` effective bits/orig param; will drop ~40 MB further now that `merger.linear_fc[12]` is fixed).
+  - **Stored bytes**: `9.079 GB → 4.110 GB` (**2.21× smaller**, `54.7%` reduction, `7.24` effective bits/orig param; drops ~40 MB further with fixed `merger` pattern).
   - **Stored params**: `4.539B → 0.542B` (**8.37× fewer**, `88.1%` reduction).
-- **Key takeaway**: Under non-thinking (`enable_thinking=False`), compressing *only* MLP to 2c failed (`0.462 vs 0.504`, −8.3% rel). Under thinking mode, compressing the **entire model** (all text 2c + embed 1c + visual 1c) actually **exceeded** baseline (+1.0 pp) without even running `stage_recover`! This opens huge room to push toward **3×–4× byte compression (4.0–5.5 bpp) and 12×–15× param reduction**.
+- **Full Thinking-Mode Scores (baseline → compressed, reload-verified via `--checkpoint`)**:
+  - **MMLU-Pro-100**: `0.7200 →` **`0.7300` (+1.39% rel, PASS!)**, `</think>` closure 93%
+  - **LiveBench-100 Overall**: `0.5900 →` **`0.4861`** (−17.61% rel, FAIL strict; `</think>` closure 69% vs 76%, med tok 8,742 vs 6,804, dual-GPU wall time 13.2m @ 1,241 agg tok/s)
+    - `coding`: `0.5000 →` **`0.5000` (+0.00%, PASS!)**
+    - `instruction_following`: `0.8667 →` **`0.8262` (−4.66%, PASS!)**
+    - `math`: `0.5500 → 0.5000` (−9.09%, 1 Q short of strict pass)
+    - `reasoning`: `0.7000 → 0.6000` (−14.29%, 2 Q short of strict pass)
+    - `data_analysis`: `0.2847 → 0.1620` (−43.09%)
+    - **`language`: `0.4934 → 0.1773` (−64.06% — dominant failure!)**
+- **Mechanistic Diagnosis**:
+  1. Under thinking mode, MMLU-Pro (+1.4%), coding (0.0%), and instruction following (−4.7%) ALL pass even with zero recovery — whereas non-thinking MMLU failed at −8.3% on MLP 2c alone.
+  2. **`language` (`connections`, `plot_unscrambling`, `typos`) collapsed by −64%**, directly matching our GPU 1 sensitivity finding that **1-code RTN `embed_tokens`/`lm_head` is the #1 single largest KL source in the entire model** (`1c KL=0.0988`, `lm_head_h_l2=0.1658`) — rare-token lexical/typo tasks depend heavily on embedding/unembedding fidelity!
+  3. **Actionable hypothesis for next run**: Keep `embed_tokens`/`lm_head` at **2-code** (or bf16/GPTQ), compress insensitive middle/late layers L11–L30 to **1-code** via `kl_block` (`~5.5–6.0 bpp`, 2.7×–3.0× smaller!), use `scale2_div=4.0`, and apply our now-fast multiplicative `stage_recover`!
 
 ---
 
@@ -96,7 +107,7 @@ Candidate runner: `scripts/eval_thinking_candidate.py`.
    - **Eliminated `dW` GEMM & fp32 weight temporaries in `_LatticeRowScaleLinearFn`**: since `|8 z1 + z2| <= 144 <= 256`, `Q` is **100% bit-exact in `bfloat16`**. Forward computes `y_u = F.linear(x, Q_bf16); y = y_u * s_f`; backward computes `grad_x = (grad_out * s_f) @ Q_bf16` and `grad_s = (grad_out * y_u).sum(0) / sd`.
    - **Fixed silent bf16 RMSNorm underflow**: text 1D RMSNorms now train via fp32 master parameters (visual norms excluded).
    - **Fixed tied `lm_head` corruption**: skips `_non_owning_shared` modules during recovery.
-   - **Eliminated 3.5 GB logits OOM**: `recover_lattice_scales` now calls `text_model` directly and runs `lm_head` + fp32 `log_softmax` + KL/CE in **checkpointed 128-token chunks** (~130 MB vs 3.5 GB peak).
+   - **Eliminated 3.5 GB logits OOM & 50× frozen-`lm_head` re-decode slowdown**: `recover_lattice_scales` calls `text_model` directly and runs `lm_head` + fp32 `log_softmax` + KL/CE in **checkpointed 128-token chunks** (~130 MB vs 3.5 GB peak), AND `LatticeLinear.dense_weight()` now caches weights whenever `not (torch.is_grad_enabled() and self.scales.requires_grad)` (fixing frozen `lm_head` re-decoding 635M weights 16×/step) and skips unused `visual` modules during recovery.
 2. **`harness/stages.py`**:
    - Fixed visual default patterns to `r"(mlp|merger)\.linear_fc[12]$"` (captures `merger.linear_fc{1,2}`).
    - Added `residual_modules` / `one_code_modules` exact module-name list overrides to `stage_lattice` (directly accepts Pareto allocations from sensitivity profiling).
@@ -106,22 +117,17 @@ Candidate runner: `scripts/eval_thinking_candidate.py`.
 ---
 
 ## 5. Exact Next Steps When Resuming
-1. **Evaluate saved checkpoint `results/ckpt_4b_t2c_e1c_v1c` on `livebench_100.jsonl`** (~12 min on GPU 0) to confirm it passes LiveBench too:
-   ```bash
-   CUDA_VISIBLE_DEVICES=0 /venv/main/bin/python -u scripts/fast_eval_thinking.py \
-     --model models/Qwen3.5-4B --checkpoint results/ckpt_4b_t2c_e1c_v1c \
-     --benchmarks livebench --livebench-file livebench_100.jsonl \
-     --batch-size 32 --max-new-tokens 16384 --device cuda:0 --seed 42 \
-     --output results/candidates/think_4b_t2c_e1c_v1c_lb.json
-   ```
-2. **Fix the two LiveBench scorers** (`coding_completion` prepending `partial_solution`; `data_analysis/cta` schema) in `scripts/eval_benchmarks.py` and re-score `results/baseline_4b_thinking_100.json` offline.
-3. **Push 4B to 3×–4× byte reduction (4.0–5.5 bpp) & 12×–15× param reduction**:
-   - Run **all-1c** (`~2.29 GB`, 3.97× smaller, 15.5× fewer params) AND **sensitivity-guided `kl_block` 5.0 bpp / 5.5 bpp** (using `residual_modules` from `results/layer_sensitivity_4b.json`) WITH the newly fixed multiplicative `stage_recover` (and test combining `prune_mlp` 10–20% + lattice + `recover`!).
+1. **Test the `embed_tokens` 2c + `kl_block` 5.5–6.0 bpp + `scale2_div=4.0` + fast multiplicative `stage_recover` hypothesis on 4B**:
+   - Directly test whether upgrading `embed_tokens`/`lm_head` from 1c → 2c (with `kl_block` 6.0 bpp: 90 sensitive early/attn modules + `embed_tokens` at 2c, remaining 110 text + 98 visual modules at 1c → **2.68× smaller, ~10× fewer params**) + `scale2_div=4.0` + 120-step multiplicative `stage_recover` (~1.5 min!) fixes the LiveBench `language` (−64%) / `data_analysis` (−43%) drop and passes **all** LiveBench categories + MMLU-Pro!
+   - Also compare `embed_tokens` left bf16 (only +1.27 GB) vs 2c RTN vs 2c GPTQ on `lm_head` to isolate whether `language` needs 2c or bf16 embeddings.
+   - Use `scripts/run_dual_gpu_eval.py` for 2× faster LiveBench-100 / MMLU-100 evals across both 3090s (~10–13 min per 100-item LiveBench run).
+2. **Push 4B further (3×–4× byte reduction / 12×–15× param reduction)**:
+   - Test `kl_block` 5.0 bpp (`3.20×` smaller) and `all-1c` (`3.97×` smaller) + `stage_recover` + optional `prune_mlp` (10–20%, `align_multiple=16`).
    - Build a **leak-free thinking-mode calibration tensor** (`data/calib_thinking_4b.pt`) by generating teacher `<think>...</think>` rollouts on prompts drawn strictly from the untouched disjoint pool (9,848 MMLU + 1,136 LiveBench excluding `mmlu_pro_{100,2000}` and `livebench_{100,200}`) so GPTQ Hessians and `stage_recover` targets match the thinking distribution (currently `calib_heldout.pt` has only non-thinking prompts!).
-4. **Validate on Qwen3.5-9B**:
-   - Run 9B thinking baseline on `mmlu_pro_100.jsonl` + `livebench_100.jsonl` via `scripts/fast_eval_thinking.py` (bf16 weights ~18.8 GB on a 24 GB 3090 → use `--batch-size 12` or `16`; `FastQwen35Engine` auto-sizes the KV block pool).
-   - Apply the validated 4B compression + recovery recipe to 9B (remembering 9B's **untied** `embed_tokens` + `lm_head`: test `embed_residual=False, lm_head_residual=False` vs `lm_head_residual=True`).
-5. **Final `strict` evaluation**: Run final selected 4B & 9B checkpoints (via `--checkpoint` reload!) on larger disjoint splits (`mmlu_pro_500` / `mmlu_pro_2000` + `livebench_200`, sharded across both 3090s) enforcing `strict` ≤5% relative drop on every metric.
+3. **Validate on Qwen3.5-9B**:
+   - Run 9B thinking baseline (`results/baseline_9b_thinking_100.json`) via `scripts/run_dual_gpu_eval.py` (use `--batch-size 12` or `16` since 9B bf16 is 18.8 GB on a 24 GB 3090).
+   - Apply the validated 4B recipe to 9B (remembering 9B's **untied** `embed_tokens` + `lm_head`: 2c on both or 1c `embed` + 2c `lm_head`).
+4. **Final `strict` evaluation**: Run final selected 4B & 9B checkpoints (via `--checkpoint` reload!) on larger disjoint splits (`mmlu_pro_500` / `mmlu_pro_2000` + `livebench_200`, sharded across both 3090s) enforcing `strict` ≤5% relative drop on every metric.
 
 ---
 

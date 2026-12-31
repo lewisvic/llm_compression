@@ -230,6 +230,78 @@ def test_coding_sandbox():
     s, parsed = ev.score_coding(row2, code2)
     assert s == 1.0, parsed
 
+    # coding_completion: fenced indented completion must preserve leading spaces and prepend partial_solution
+    comp_row = {
+        "task": "coding_completion",
+        "partial_solution": "class Solution(object):\n    def isPossibleToSplit(self, nums):",
+        "public_test_cases": json.dumps(
+            [
+                {"input": "[1, 1, 2, 2, 3, 4]", "output": "true", "testtype": "functional"},
+                {"input": "[1, 1, 1, 1]", "output": "false", "testtype": "functional"},
+            ]
+        ),
+    }
+    fenced_completion = (
+        "<think>Check frequencies <= 2.</think>\n"
+        "```python\n"
+        "        counts = Counter(nums)\n"
+        "        return all(v <= 2 for v in counts.values())\n"
+        "```"
+    )
+    s, parsed = ev.score_coding(comp_row, fenced_completion)
+    assert s == 1.0 and parsed["parsed_answer"]["used_partial_solution"] is True, parsed
+
+    # coding_completion: unfenced indented completion after </think>
+    unfenced_completion = (
+        "<think>reasoning</think>\n"
+        "        counts = collections.Counter(nums)\n"
+        "        return max(counts.values()) <= 2\n"
+    )
+    s, parsed = ev.score_coding(comp_row, unfenced_completion)
+    assert s == 1.0 and parsed["parsed_answer"]["used_partial_solution"] is True, parsed
+
+    # coding_completion: full solution repeated by model should not double-prepend partial_solution
+    full_resp = (
+        "```python\n"
+        "class Solution(object):\n"
+        "    def isPossibleToSplit(self, nums):\n"
+        "        return max(Counter(nums).values()) <= 2\n"
+        "```"
+    )
+    s, parsed = ev.score_coding(comp_row, full_resp)
+    assert s == 1.0 and parsed["parsed_answer"]["used_partial_solution"] is False, parsed
+
+    # coding_completion: wrong indentation must still fail
+    bad_indent = "```python\nreturn True\n```"
+    s, parsed = ev.score_coding(comp_row, bad_indent)
+    assert s == 0.0, parsed
+
+    # coding_completion: empty response must score 0.0
+    s, parsed = ev.score_coding(comp_row, "<think>empty</think>")
+    assert s == 0.0, parsed
+
+    # functional LCB_generation using implicit typing.List without explicit import
+    lcb_typing_row = {
+        "task": "LCB_generation",
+        "public_test_cases": json.dumps(
+            [{"input": "[1, 2, 3]", "output": "6", "testtype": "functional"}]
+        ),
+    }
+    lcb_typing_code = "```python\nclass Solution:\n    def total(self, nums: List[int]) -> int:\n        return sum(nums)\n```"
+    s, parsed = ev.score_coding(lcb_typing_row, lcb_typing_code)
+    assert s == 1.0, parsed
+
+
+def test_cta_scorer():
+    rows = [r for r in load_rows("livebench_100.jsonl") if r.get("task") == "cta"]
+    assert len(rows) == 5
+    r = rows[0]
+    gt = r["ground_truth"]
+    s_ok, p_ok = ev.score_livebench_example(r, f"<think>reasoning</think>\n{gt}")
+    assert s_ok == 1.0 and p_ok["official_status"] is None, (s_ok, p_ok)
+    s_bad, p_bad = ev.score_livebench_example(r, "<think>reasoning</think>\nwrong_column_name")
+    assert s_bad == 0.0 and p_bad["official_status"] is None, (s_bad, p_bad)
+
 
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
