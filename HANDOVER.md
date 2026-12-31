@@ -77,12 +77,16 @@ Candidate runner: `scripts/eval_thinking_candidate.py`.
   - Layer 0 (`linear_attn`): `mlp_1c` KL `0.0447` → `0.0199`; `attn_1c` KL `0.0541` → `0.0270`
   - Layer 3 (`self_attn`): `attn_1c` KL **`0.1201`** → `0.0763`; Layer 7 (`self_attn`): `attn_1c` KL `0.0639`; Layer 19 (`self_attn`): `0.0458`
   - Middle/late layers (11–31): most MLPs & attns have 1c KL `0.002–0.008` (10×–20× less sensitive!).
-- Full-model 16k-token held-out validation Pareto curve (with visual 1c):
-  - `all_1c_text_and_embed` (**4.10 bpp**, 3.90× smaller): KL `0.418`, dCE `+0.016`, top-1 agree `76.9%`
-  - `kl_block_v1c_5.0bpp` (**4.97 bpp**, 3.22× smaller): KL `0.335`, dCE `+0.063`, top-1 agree `78.7%`
-  - `kl_block_v1c_5.5bpp` (**5.50 bpp**, 2.91× smaller): KL `0.315`, dCE `+0.060`, top-1 agree `80.3%`
-  - `kl_block_v1c_6.0bpp` (**5.99 bpp**, 2.67× smaller): KL `0.294`, dCE `+0.048`, top-1 agree `81.1%`
-  - `all_2c_text_and_embed` (**7.80 bpp**, 2.05× smaller): KL `0.269`, dCE `+0.009`, top-1 agree `82.2%`
+- Full-model 8k held-out validation Pareto curve (`visual=1c_rtn` base, `results/layer_sensitivity_4b.json`):
+  - `all_1c_text_and_embed` (**4.10 bpp**, 3.90× smaller, 0 2c mods): KL `0.3828`, agree `78.8%`
+  - `heuristic_down2c_emb2c` (5.33 bpp, 3.00× smaller, 33 2c mods): KL `0.3511`, agree `80.4%`
+  - **`kl_block` @ 4.50 bpp** (**3.56× smaller**, 30 2c mods): KL **`0.3418`**, agree `79.9%` *(beats heuristic at 0.83 bpp less!)*
+  - **`kl_block` @ 5.00 bpp** (**3.20× smaller**, 65 2c mods): KL **`0.3114`**, agree `80.6%`
+  - **`kl_block` @ 5.49 bpp** (**2.92× smaller**, 96 2c mods): KL **`0.2966`**, agree `80.9%`
+  - **`kl_block` @ 5.98 bpp** (**2.68× smaller**, 90 2c mods + embed 2c): KL **`0.2767`**, agree `82.4%` *(closes 80% of 1c→2c KL gap!)*
+  - `all_2c_text_and_embed` (**7.80 bpp**, 2.05× smaller, 201 2c mods): KL `0.2503`, agree `84.1%`
+- **Outlier clipping (`scale2_div`)**: ~13–14% of 16-groups clip near `||z1||^2 >= 270`; lowering `scale2_div` from `8.0 → 4.0` improves 2c Hessian output L2 across **all** tested modules (`L15.down`: `0.0526→0.0467`, `L27.down`: `0.2448→0.2336`, `L3.q_proj`: `0.0169→0.0117`). Test `scale2_div=4.0` next!
+- **30-step `stage_recover` proof (96 MLP modules, ~23s steady-state @ 0.76s/step, 14.75 GB peak VRAM)**: properly scaled (`lr_scales=3e-6` additive ≈ `1e-3` multiplicative in new `alpha` parameterization), **1c-MLP KL drops `0.2139 → 0.1635` (+23.6% recovery, agree `0.869 → 0.889`)** and **2c-MLP KL drops `0.1342 → 0.1093` (+18.5% recovery, agree `0.908 → 0.923`)** with **zero extra bytes**.
 
 ---
 
