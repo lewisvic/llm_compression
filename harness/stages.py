@@ -486,6 +486,10 @@ def stage_prune_mlp(
             r = ratios.get(str(idx), ratios.get(idx, ratio))
         r = float(max(0.0, min(0.99, r)))
         new_inter = max(1, int(round(inter * (1.0 - r))))
+        align_mult = int(cfg.get("align_multiple", 16))
+        if align_mult > 1 and inter >= align_mult:
+            new_inter = max(align_mult, int(round(new_inter / align_mult)) * align_mult)
+            new_inter = min(inter, new_inter)
         if new_inter >= inter:
             layer_reports.append({
                 "layer_idx": idx, "name": info["name"], "skipped": True,
@@ -1003,7 +1007,7 @@ def stage_lattice(
     if patterns is None:
         patterns = list(_TEXT_LINEAR_PATTERNS)
         if cfg.get("include_visual", False):
-            patterns += [r"attn\.(qkv|proj)$", r"mlp\.linear_fc[12]$"]
+            patterns += [r"attn\.(qkv|proj)$", r"(mlp|merger)\.linear_fc[12]$"]
     patterns = _as_list(patterns)
     target_modules = cfg.get("target_modules")
     if target_modules is not None:
@@ -1032,6 +1036,8 @@ def stage_lattice(
     one_pats = [re.compile(p) for p in _as_list(cfg.get("one_code_patterns"))]
     res_layers = _parse_int_set(cfg.get("residual_layers"))
     one_layers = _parse_int_set(cfg.get("one_code_layers"))
+    res_modules = set(_as_list(cfg.get("residual_modules")))
+    one_modules = set(_as_list(cfg.get("one_code_modules")))
     visual_residual = bool(cfg.get("visual_residual", True))
 
     def decide_residual(name: str, default_val: bool) -> bool:
@@ -1041,9 +1047,13 @@ def stage_lattice(
             r = True
         if res_layers is not None and (res_layers == "all" or (li is not None and li in res_layers)):
             r = True
+        if name in res_modules:
+            r = True
         if any(p.search(name) for p in one_pats):
             r = False
         if one_layers is not None and (one_layers == "all" or (li is not None and li in one_layers)):
+            r = False
+        if name in one_modules:
             r = False
         return r
 
@@ -1319,8 +1329,8 @@ def stage_recover(
         teacher,
         steps=int(cfg.get("steps", 200)),
         micro_batch_size=int(cfg.get("micro_batch_size", 4)),
-        lr_scales=float(cfg.get("lr_scales", 3e-4)),
-        lr_norms=float(cfg.get("lr_norms", 1e-4)),
+        lr_scales=float(cfg.get("lr_scales", 1e-3)),
+        lr_norms=float(cfg.get("lr_norms", 5e-4)),
         train_norms=bool(cfg.get("train_norms", True)),
         w_kl=float(cfg.get("w_kl", 1.0)),
         w_ce=float(cfg.get("w_ce", 1.0)),
@@ -1328,6 +1338,8 @@ def stage_recover(
         temp=float(cfg.get("temp", 1.0)),
         wrong_weight=float(cfg.get("wrong_weight", 3.0)),
         grad_clip=float(cfg.get("grad_clip", 1.0)),
+        logit_chunk_tokens=int(cfg.get("logit_chunk_tokens", 128)),
+        warmup_steps=int(cfg.get("warmup_steps", 10)),
         time_limit_s=cfg.get("time_limit_s"),
         seed=int(cfg.get("seed", 0)),
     )

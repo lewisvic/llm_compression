@@ -1,80 +1,130 @@
-# Handover — Qwen Compression Project (updated 2026-12-30 21:38)
+# Handover — Qwen3.5 Mechanistic Compression Project (updated 2026-12-31 00:28 UTC)
 
-## Read first: governing rules
-- Goal (user / `/workspace/PROGRESS.md`, `/workspace/compression.md`): validate compression on **Qwen3.5-4B** then **Qwen3.5-9B** against baselines on MMLU-Pro and LiveBench within **5% relative drop** on final evaluation (`strict` tier = 5% relative on every evaluated metric). Blog (`docs/compression.md`) is reference only: Qwen4-35B-A3B (MoE, original 83.93% MMLU / 75.45% LB → size-compressed 81.28% MMLU / 77.75% LB, 56.8B → 4.0B stored params = 14.2× fewer stored params, ~4× less HBM ≈ 4 effective bits/orig param). Dense 4B starts at 0.4725 tier-1 MMLU (less MoE-like redundancy) — do not assume blog ratio reaches guardrails on 4B.
-- HF token lives in `/root/.hf_token`. **NEVER print token value or write it into files/logs.** Pass via subshell `export HF_TOKEN="$(cat /root/.hf_token)"` builtin only, `HF_HOME=/workspace/qwen_compression/models/.hf_home`.
-- Python: `/venv/main/bin/python` (transformers 5.27.1, torch 2.14.1+cu132). Hardware: 2× RTX 3090 24GB. Do **not** install flash-linear-attention / causal-conv1d (baseline uses reference fallbacks).
-- Git: repo at `/workspace/qwen_compression` branch `main`, remote `origin = git@github.com:lewisvic/llm_compression.git`. **Commit regularly at milestones; NEVER run `git push`** (user pushes with their SSH key).
+## Read first: governing rules & environment
+- **Goal**: Validate mechanistic/targeted compression (`docs/compression.md`, `/workspace/PROGRESS.md`) on **Qwen3.5-4B** then **Qwen3.5-9B** on **MMLU-Pro** and **LiveBench**, keeping final evaluation within **5% relative drop** on MMLU-Pro and every LiveBench category (`strict` tier).
+- **HF token**: `/root/.hf_token`. **NEVER print token value or write it into files/logs.** Use `export HF_TOKEN="$(cat /root/.hf_token)"`, `HF_HOME=/workspace/qwen_compression/models/.hf_home`.
+- **Python & packages**: `/venv/main/bin/python` (Python 3.12, `torch 2.14.1+cu132`, `transformers 5.27.1`, `triton 3.8.0`, **`flash-linear-attention 0.6.2`**, **`fla-core 0.6.2`**, `einops`). Note: `fla` Triton kernels are now installed and active for GatedDeltaNet (`chunk_gated_delta_rule` / `fused_recurrent_gated_delta_rule`); `causal_conv1d` external wheel is not installed, but `scripts/fast_eval_thinking.py` uses `fla.modules.causal_conv1d.ops.causal_conv1d_update` natively.
+- **Hardware**: 2× RTX 3090 (24 GB each), 64 GB overlay disk (~33 GB free).
+- **Git**: `/workspace/qwen_compression` on branch `main`, remote `origin = git@github.com:lewisvic/llm_compression.git`. **Commit regularly at milestones; NEVER run `git push`** (owner pushes externally).
 
-## 1. Loader equivalence — FIXED and verified (do NOT reopen)
-- `harness/pipeline.py:load_model_for_compression(model_path, dtype="bfloat16", device_map="cuda:0", attn_implementation=None)` matches `scripts/eval_benchmarks.py:load_model_and_tokenizer` bit-for-bit (logit maxdiff 0.0, 200/200 generated responses character-identical in `results/control_4b_identity_fixed.json` with `guardrail.pass=True`):
-  - No `device_map` kwarg forwarded to `from_pretrained` (passing `device_map` enables hub kernels); `model.to(device_map)` after load.
-  - No `attn_implementation` override (baseline default = sdpa).
-  - `load_compressed_checkpoint` uses `load_state_dict(..., strict=True, assign=True)` — **never `model.to(dtype=...)`** (keeps fp32 `rotary_emb.inv_freq` buffers fp32).
-  - Do **not** call `model.tie_weights()` after replacing `embed_tokens`/`lm_head`. Tiny test models: cast parameters only (`for p in model.parameters(): p.data = p.data.to(torch.bfloat16)`).
+---
 
-## 2. Tiered evaluation & guardrails (user workflow, #116)
-- `harness/guardrails.py:TIER_POLICIES`:
-  - `tier1`: MMLU ≤5% relative drop; LiveBench overall & each category floor `min(0.75*base, base - 0.10)` (generous margin during iteration).
-  - `mmlu_only`: checks only `mmlu_pro` (5% relative drop), even when LiveBench present in baseline.
-  - `strict`: ≤5% relative drop on **every evaluated metric** — use only for final eval on exact-matched splits.
-- Split files (`data/`):
-  - Quick 100: `mmlu_pro_100.jsonl`, `livebench_100.jsonl`. Baselines `results/baseline_4b.json` (MMLU 0.55, LB 0.16138), `results/baseline_9b.json` (MMLU 0.59, LB 0.15027). (`results/control_4b_identity*.json` other than `_fixed`, `search_4b_*` are pre-fix invalid — ignore.)
-  - **Tier 1**: `mmlu_pro_2000.jsonl` (2000 unique), `livebench_200.jsonl` (200 stratified; disjoint from quick-100). Manifest `data/TIERS.json`.
-    - 4B baseline (`results/baseline_4b_tier1.json`): `mmlu_pro` **0.4725** (945/2000; pass ≥898/2000 = 0.448875), `livebench` **0.23746** (floor 0.13746), coding 0.22222 (0.12222), data_analysis 0.2575 (0.1575), IF 0.52880 (0.39660), language 0.21923 (0.11923), math 0.04808, reasoning 0.0 (floors <0).
-    - 9B baseline (`results/baseline_9b_tier1.json`): `mmlu_pro` **0.515** (pass limit 0.48925), `livebench` **0.23256** (cats in JSON).
-  - **Fast screen**: `mmlu_pro_500.jsonl` (stratified subset of tier-2000, seed 1234). 4B baseline `results/baseline_4b_mmlu500.json`: `mmlu_pro` **0.504** (252/500; `mmlu_only` pass floor **0.4788** = ≥240/500).
-- LiveBench pool limit: `data/livebench_test_all.jsonl` has only **1,436 unique questions**; full MMLU-Pro test has 12,032. Final `strict` eval must compute baselines on the exact final splits first (`scripts/run_tier_baseline.py` runs MMLU on GPU 0 and LB on GPU 1 concurrently).
+## 1. Major Breakthrough: Thinking-Mode Evaluation & Fast Engine
+All evaluations prior to `2026-12-30 22:23` used `enable_thinking=False`, greedy decoding, and short caps (`32`/`256`), severely skewing results (`47.25%` 4B MMLU-Pro, `0.0%` LiveBench reasoning, `4.8%` LiveBench math vs. Qwen3.5's official thinking-mode `79.1%` 4B / `82.5%` 9B MMLU-Pro).
 
-## 3. Method: blog lattice codes + GPTQ (`harness/lattice.py`, `harness/gptq.py`, `harness/stages.py`)
-- Lattice: `z ∈ Z^16, ||z||₂² ≤ 280` (9,019,406,024,611,131,553 < 2^63 vectors, verified exact max bound). One `int64` code per 16 weights = 8 bytes/16 weights = **4.0 bits/weight** and **1 stored param per group**. Per-row shared `fp16` scale `s1`. Optional Step-11 residual second code `z2` at `s2 = s1/8` (`codes2` int64) → 2 codes/group ≈ 8 bits/weight, 2 stored params per 16 weights.
-- Accounting (blog footnote 1): `storage_stats` counts `codes` (+`codes2`) numel in `stored_params` and `numel*8` bytes in `stored_bytes` + `fp16` scales; non-owning shared `lm_head` (`share_storage_from`, `_non_owning_shared=True`) is excluded from aggregate `account_model` counts (never double counted). `LatticeLinear.dense_weight()` caches decoded dense weights in `self._cache` during `not torch.is_grad_enabled()` for decode speed; `invalidate_cache()` frees it (excluded from accounting — report runtime VRAM separately from stored code bytes). `LatticeEmbedding.forward` decodes only `torch.unique(input_ids)` rows and **never materializes/caches the full embedding table**.
-- Tied `embed_tokens` (`model.language_model.embed_tokens`, 1.271GB bf16, row 248044 `pad_token_id` is nonzero — do not zero it) and `lm_head` (separate `nn.Linear`, tied weights): `include_embed_tokens=True, include_lm_head=True, share_embed_lm_head=True` (default) makes `lm_head` a non-owning `LatticeLinear` sharing `embed`'s codes.
+### Fast Thinking-Mode Engine (`scripts/fast_eval_thinking.py`)
+Stock HF `model.generate()` with `fla` was CPU launch-bound at `40–46 ms/step` (`346 tok/s` at B=16) and hit `DynamicCache` fragmentation OOMs on long thinking chains.
+`FastQwen35Engine` in `scripts/fast_eval_thinking.py` solves this while remaining **compatible with custom compressed modules (`LatticeLinear`, `LatticeEmbedding`, `GroupInt8Linear`, `VQLinear`)**:
+- Fused `fla 0.6.2` Triton ops (`causal_conv1d_update`, in-place `fused_recurrent_gated_delta_rule_fwd`, `rms_norm_gated`).
+- Custom Triton kernels: `triton_rmsnorm_zero_centered`, `triton_fused_rope_kv_write`, `triton_paged_flash_decode` (2-stage split-KV FlashDecoding, 4.3× faster than masked SDPA at L=8192).
+- Block-paged KV cache (auto-sized to free VRAM) + single `torch.cuda.CUDAGraph` for all 32 layers + **continuous batching** (refills freed slots immediately on EOS `248046`/`248044`).
+- GPU-native official Qwen3.5 thinking sampling: `temperature=1.0, top_p=0.95, top_k=20, presence_penalty=1.5` (`(B, V)` bool mask), official MC prompt (`Please show your choice in the \`answer\` field with only the choice letter, e.g., "answer": "C".`), `extract_choice_letter_thinking` (handles Qwen omitting leading quote `answer": "C"`).
+- **Verified**: `100% top1_match` vs stock HF across 256 teacher-forced decode steps crossing 4 KV block boundaries; pure decode up to **2,469 tok/s at B=64** (**7.1×** over stock HF); sustained **914–1,318 tok/s** on 100-question thinking evals (`max_new=16384`, `B=32`, `21.8 GB` peak VRAM, zero OOMs).
 
-### Stage `lattice` (`stage_lattice` in `harness/stages.py`)
-Config keys:
-- `patterns` (default `_TEXT_LINEAR_PATTERNS` plus visual `attn.(qkv|proj)$`, `mlp.linear_fc[12]$` when `include_visual=True`), `exclude_patterns`, `target_modules`, `min_dim` (default 256, skips `in_proj_a/b` out=32), `layer_indices`, `include_visual` (default False — visual RTN-only on text calib since hooks never fire).
-- `method` (`gptq` default / `rtn`), `residual` (default False = 1-code), `residual_patterns`, `residual_layers`, `one_code_patterns`, `one_code_layers` (override `residual`), `scale2_div` (8.0), `target_norm2` (210.0), `damp_pct` (0.05), `refit_scale_h` (default False; refits one `s1` per row minimizing `tr((W-W_hat)H(W-W_hat)^T)` after encoding).
-- `sequential` (default False): uses `sequential_layer_gptq` — one initial backbone pass capturing layer inputs (`h0`) & kwargs (excluding `cache`/`past_key_values`/`use_cache`/`cache_position`, tuples handled on CPU then moved per microbatch), then for each decoder layer in order: accumulate H on that layer's inputs from already-quantized earlier layers → quantize that layer's target linears → propagate quantized layer to produce next layer's CPU `h`. Per-layer decoded `_cache` invalidated after propagation. Non-decoder targets (`visual`) fall back to RTN (`H=None`). Non-sequential path uses `collect_hessians` (GPU chunked `addmm` within `gpu_budget_gb`).
+### Qwen3.5-4B Thinking-Mode Baseline (`results/baseline_4b_thinking_100.json`)
+Official thinking protocol (`mmlu_pro_100.jsonl` + `livebench_100.jsonl`, `B=32`, `max_new=16384`, `seed=42`, 27m15s total on 1× 3090):
 
-### Encoder speed (fixed in `cf5a30f`)
-- `compute_cholesky_hinv` is float32-first on GPU (`cholesky` → `cholesky_inverse` → `cholesky(upper=True)`; returns `C` with `CᵀC = H⁻¹`; float64 CPU fallback). ~0.01–0.23s per matrix.
-- `_get_fast_ops` compiles `_nib_core` and `_rank_core` with **plain static `torch.compile(..., fullgraph=True, dynamic=False)`** (NO `dynamic=True` which caused ~9ms Dynamo guard overhead per call, and NO `mode="reduce-overhead"` which caused cudagraph re-record churn). Inductor disk cache (`/tmp/torchinductor_root`) persists across processes.
-- Initial `s_row` LS scale fit pads to fixed `LS_B = 262144` vector tiles so `_nib_core` compiles only one LS graph (warm at `(262144,16)` + row counts `1024, 2560, 3072, 4096, 8192, 9216`).
-- Warm encoding per matrix: 160-group 1c **~0.65s**, 2c+refit **~0.27s**; 576-group `down_proj` 1c **~0.95s**, 2c+refit **~1.0s**; `rel_w_err_1c` on Gaussian ~0.094 (exact match to `nearest_in_ball`). `_cache` on modules invalidated after each stage.
+| Metric | Old Non-Thinking (`baseline_4b`) | **Thinking Mode (`baseline_4b_thinking_100`)** | Notes |
+|---|---:|---:|---|
+| **MMLU-Pro-100** | 0.5500 *(tier1: 0.4725)* | **0.7200** | 92% `</think>` closure, med 5,234 tok, 709.5s |
+| **LiveBench-100 Overall** | 0.1614 *(tier1: 0.2375)* | **0.5700** | 76% `</think>` closure, med 6,804 tok, 899.4s |
+| — `reasoning` (n=20) | 0.0000 | **0.7000** | `web_of_lies_v2`: **1.00**, `zebra_puzzle`: **1.00**, `spatial`: 0.143 |
+| — `math` (n=20) | 0.0481 | **0.5500** | `AMPS_Hard`: **0.857**, `math_comp`: 0.571, `olympiad`: 0.167 |
+| — `instruction_following` (n=20) | 0.5288 | **0.8667** | `story_generation`: **1.00**, `simplify`/`summarize`: 0.867 |
+| — `language` (n=15) | 0.2192 | **0.4934** | `connections`: 0.550, `plot_unscrambling`: 0.530, `typos`: 0.400 |
+| — `coding` (n=10) | 0.2222 | **0.3000** | `LCB_generation`: **0.600**; **`coding_completion`: 0.000 (scorer bug — see below)** |
+| — `data_analysis` (n=15) | 0.2575 | **0.2847** | `tablejoin`: 0.454, `tablereformat`: 0.400; **`cta`: 0.000 (scorer issue — see below)** |
 
-### Exact GPTQ math (settled)
-For block-lazy exact GPTQ with `C` = upper Cholesky of `Hinv` (`CᵀC = Hinv`, `Cinv = inv(C)`):
-- Within a superblock (width `superblock`, multiple of 16): `wg = Wm[:, c0:c1] - Err_blk[:, :l0] @ C[i1:c0, c0:c1]`.
-- Group residual mapped via `Err_loc = (wg - q) @ Cinv[c0:c1, c0:c1]`, stored into `Err_blk[:, l0:l1]`.
-- End of superblock: `Wm[:, i2:] -= Err_blk @ C[i1:i2, i2:]`.
-- Verified identical (`<1e-16`) to exact per-column GPTQ given identical `Q`. Note `E = W - Q = Err @ C` holds; `E H[:, m:] = 0` does not (tail also quantized).
+*(Sanity check on first 32 MMLU items `results/mmlu_pro_32_thinking_fast.json`: 25/32 = **78.125%** after quote-parser fix, matching official 79.1%.)*
 
-## 4. Results & current investigation
-Round 1 (`results/candidates/r1_4b_lat*.json`, tier-1 MMLU-2000, `mmlu_only`, limit 0.4489):
-- `r1_4b_lat1c_all` (1c GPTQ on all text linears, visual missed due to patterns — fixed later, embed/lm_head 1c RTN shared): MMLU **0.3355**, 2.78GB stored (3.27× smaller, 4.90 bits/orig param), 0.602B params (7.54× fewer).
-- `r1_4b_lat_down2c_emb2c` (`down_proj` 2c, others 1c, embed 2c RTN shared): MMLU **0.3835**, 3.475GB stored (2.61× smaller, 6.12 bits/orig param), 0.689B params (6.59× fewer).
-Mechanistic ablation on MMLU-500 (baseline 0.504, floor 0.4788) isolating subsystems with embeddings/lm_head left bf16 (`scripts/search_candidates.py`, `sequential=true`, 65,536 calib tokens):
-- `abl_mlp_1c` (MLP only), `abl_linattn_1c` (`linear_attn` `in_proj_qkv/in_proj_z/out_proj` only), `abl_selfattn_1c` (`self_attn` `q/k/v/o` only), `abl_embed_1c` (`embed_tokens`+shared `lm_head` 1c RTN only). Results in `results/candidates/abl_*.json`, logs `logs/abl_*.log`.
+**Two LiveBench scorer bugs spotted in `scripts/eval_benchmarks.py` (fixable offline on saved responses!):**
+1. `coding/coding_completion`: `score_coding` runs extracted body snippet directly without prepending the prompt's `partial_solution` function header → `IndentationError` on valid completions.
+2. `data_analysis/cta`: model outputs clean column-type strings (`total_est__fee`, `id`, etc.) yet `livebench_v1_official` returns `0.0` (`official_status: None`) — inspect expected `row` schema / answer formatting.
 
-## 5. Dead ends (do NOT retry)
-- Per-column budget-reserve lattice GPTQ (`encode_gptq_lattice` — hurts vs RTN).
-- `C = Linv.T` or `Hinv` row ratios for cross-column updates (wrong factorization; use `C` upper Cholesky of `Hinv` and `Cinv = inv(C)` inside 16-blocks).
-- `torch.compile(..., dynamic=True)` in per-group loop (~9ms/call Dynamo guard overhead); `mode="reduce-overhead"` inside Python group loop with eager ops between calls (cudagraph re-record churn).
-- CUPTI `torch.profiler` with CUDA graphs on this container (hangs). Piping `python -u` logs through buffering `grep` when timing.
-- Eager `nearest_in_ball` on multi-million vectors in one call (OOM). `del lm._cache` (must use `invalidate_cache()` which sets `self._cache = None`).
-- `model.get_base_model()` (not present on `Qwen3_5ForConditionalGeneration` — use `model.model`), `model.tie_weights()` after replacing embeddings.
-- Old buggy loader results (`results/search_4b_*`, `results/control_4b_identity.json`).
+---
 
-## 6. Commands
-- Candidate run (MMLU-2000 + LB-200 tier1, save checkpoint):
-  ```bash
-  export HF_HOME=/workspace/qwen_compression/models/.hf_home HF_TOKEN="$(cat /root/.hf_token)"
-  python -u scripts/search_candidates.py --model models/Qwen3.5-4B     --stages '[{"stage":"lattice","cfg":{...}}]'     --mmlu-file mmlu_pro_2000.jsonl --livebench-file livebench_200.jsonl     --baseline-json results/baseline_4b_tier1.json --guardrail-tier tier1 --batch-size 8     --save-checkpoint /tmp/cand_ckpt --output results/candidates/<name>.json
-  ```
-- Reload-verify checkpoint:
-  ```bash
-  python -m harness.eval_compressed --checkpoint <dir> --model-dir models/Qwen3.5-4B     --baseline-json results/baseline_4b_tier1.json --guardrail --guardrail-tier strict     --mmlu-file mmlu_pro_2000.jsonl --livebench-file livebench_200.jsonl --batch-size 8 --device cuda:0
-  ```
-- Summarize: `python scripts/summarize_candidates.py results/candidates/<name>.json`
-- Tests: `python -m unittest harness.test_lattice harness.test_harness` (18 tests) and `python scripts/test_eval_scoring.py` (8 groups).
+## 2. First Thinking-Mode Compression Result (PASS!)
+Candidate runner: `scripts/eval_thinking_candidate.py`.
+**`results/candidates/think_4b_t2c_e1c_v1c.json`** (checkpoint saved at **`results/ckpt_4b_t2c_e1c_v1c`**):
+- **Stages**: All text linears 2-code GPTQ (`sequential=True, refit_scale_h=True`), tied `embed_tokens`/`lm_head` 1-code RTN shared, visual linears 1-code RTN (`max_calib_tokens=65536`, no recovery stage yet).
+- **MMLU-Pro-100 Thinking**: **0.7300 vs 0.7200 baseline (+1.39% rel, `PASS`!)**, `</think>` closure **93%**, shorter median thinking (**4,237** vs 5,234 tok).
+- **Honest Storage Accounting**:
+  - **Stored bytes**: `9.079 GB → 4.110 GB` (**2.21× smaller**, `54.7%` reduction, `7.24` effective bits/orig param; will drop ~40 MB further now that `merger.linear_fc[12]` is fixed).
+  - **Stored params**: `4.539B → 0.542B` (**8.37× fewer**, `88.1%` reduction).
+- **Key takeaway**: Under non-thinking (`enable_thinking=False`), compressing *only* MLP to 2c failed (`0.462 vs 0.504`, −8.3% rel). Under thinking mode, compressing the **entire model** (all text 2c + embed 1c + visual 1c) actually **exceeded** baseline (+1.0 pp) without even running `stage_recover`! This opens huge room to push toward **3×–4× byte compression (4.0–5.5 bpp) and 12×–15× param reduction**.
+
+---
+
+## 3. Architecture Breakdown & Per-Layer Sensitivity Map
+
+### Loaded Parameter & Byte Budgets (exact from `config.json` & safetensors)
+- **Qwen3.5-4B** (`4,539.27M` params, `9.079 GB` bf16):
+  - `mlp` (96 linears): `2,264.92M` (**49.9%**, 4.530 GB)
+  - `linear_attn` (72 large + 48 small + 24 conv): `1,011.35M` (**22.3%**, 2.023 GB)
+  - `self_attn` (32 linears): `293.60M` (**6.5%**, 0.587 GB)
+  - `embed_tokens` (**tied** w/ `lm_head`): `635.70M` (**14.0%**, 1.271 GB)
+  - `visual` (incl. `merger` 27.3M): `333.51M` (**7.3%**, 0.667 GB)
+- **Qwen3.5-9B** (`9,409.81M` params, `18.820 GB` bf16):
+  - `mlp`: `4,831.84M` (**51.3%**, 9.664 GB)
+  - `linear_attn`: `1,617.69M` (**17.2%**, 3.235 GB)
+  - `self_attn`: `469.76M` (**5.0%**, 0.940 GB)
+  - **`embed_tokens` + `lm_head` (UNTIED!)**: `1,017.12M` + `1,017.12M` = **21.6%** (4.068 GB total — must handle separately!)
+  - `visual` (incl. `merger` 40.1M): `456.01M` (**4.8%**, 0.912 GB)
+
+### 4B Sensitivity Sweep (`scripts/profile_sensitivity_and_recover.py`, `results/layer_sensitivity_4b.json`)
+- Early layers and `embed_tokens` dominate quantization KL:
+  - `embed_tokens`: 1c KL `0.1416` → 2c `0.0727`
+  - Layer 0 (`linear_attn`): `mlp_1c` KL `0.0447` → `0.0199`; `attn_1c` KL `0.0541` → `0.0270`
+  - Layer 3 (`self_attn`): `attn_1c` KL **`0.1201`** → `0.0763`; Layer 7 (`self_attn`): `attn_1c` KL `0.0639`; Layer 19 (`self_attn`): `0.0458`
+  - Middle/late layers (11–31): most MLPs & attns have 1c KL `0.002–0.008` (10×–20× less sensitive!).
+- Full-model 16k-token held-out validation Pareto curve (with visual 1c):
+  - `all_1c_text_and_embed` (**4.10 bpp**, 3.90× smaller): KL `0.418`, dCE `+0.016`, top-1 agree `76.9%`
+  - `kl_block_v1c_5.0bpp` (**4.97 bpp**, 3.22× smaller): KL `0.335`, dCE `+0.063`, top-1 agree `78.7%`
+  - `kl_block_v1c_5.5bpp` (**5.50 bpp**, 2.91× smaller): KL `0.315`, dCE `+0.060`, top-1 agree `80.3%`
+  - `kl_block_v1c_6.0bpp` (**5.99 bpp**, 2.67× smaller): KL `0.294`, dCE `+0.048`, top-1 agree `81.1%`
+  - `all_2c_text_and_embed` (**7.80 bpp**, 2.05× smaller): KL `0.269`, dCE `+0.009`, top-1 agree `82.2%`
+
+---
+
+## 4. Harness Fixes Applied (`harness/interventions.py`, `harness/stages.py`, `harness/pipeline.py`)
+1. **Fixed `stage_recover` explosion, speed, VRAM, and bugs (`harness/interventions.py`)**:
+   - **Multiplicative scale parameterization**: lattice row scales are `~0.005`, so old raw additive `lr_scales=3e-4` caused ±6% jumps/step and exploded (`KL 0.22 → 1.20`). Replaced with `s = s_init * alpha` (`alpha` initialized to `1.0`, `lr_scales=1e-3`, warmup + cosine decay).
+   - **Eliminated `dW` GEMM & fp32 weight temporaries in `_LatticeRowScaleLinearFn`**: since `|8 z1 + z2| <= 144 <= 256`, `Q` is **100% bit-exact in `bfloat16`**. Forward computes `y_u = F.linear(x, Q_bf16); y = y_u * s_f`; backward computes `grad_x = (grad_out * s_f) @ Q_bf16` and `grad_s = (grad_out * y_u).sum(0) / sd`.
+   - **Fixed silent bf16 RMSNorm underflow**: text 1D RMSNorms now train via fp32 master parameters (visual norms excluded).
+   - **Fixed tied `lm_head` corruption**: skips `_non_owning_shared` modules during recovery.
+   - **Eliminated 3.5 GB logits OOM**: `recover_lattice_scales` now calls `text_model` directly and runs `lm_head` + fp32 `log_softmax` + KL/CE in **checkpointed 128-token chunks** (~130 MB vs 3.5 GB peak).
+2. **`harness/stages.py`**:
+   - Fixed visual default patterns to `r"(mlp|merger)\.linear_fc[12]$"` (captures `merger.linear_fc{1,2}`).
+   - Added `residual_modules` / `one_code_modules` exact module-name list overrides to `stage_lattice` (directly accepts Pareto allocations from sensitivity profiling).
+   - Rounded `stage_prune_mlp`'s `new_inter` to a multiple of `align_multiple=16` so downstream `stage_lattice` on `down_proj` never silently skips pruned layers.
+3. **`harness/pipeline.py`**: populated `context["recovery_teacher"]` inside `run_compression_core`.
+
+---
+
+## 5. Exact Next Steps When Resuming
+1. **Evaluate saved checkpoint `results/ckpt_4b_t2c_e1c_v1c` on `livebench_100.jsonl`** (~12 min on GPU 0) to confirm it passes LiveBench too:
+   ```bash
+   CUDA_VISIBLE_DEVICES=0 /venv/main/bin/python -u scripts/fast_eval_thinking.py \
+     --model models/Qwen3.5-4B --checkpoint results/ckpt_4b_t2c_e1c_v1c \
+     --benchmarks livebench --livebench-file livebench_100.jsonl \
+     --batch-size 32 --max-new-tokens 16384 --device cuda:0 --seed 42 \
+     --output results/candidates/think_4b_t2c_e1c_v1c_lb.json
+   ```
+2. **Fix the two LiveBench scorers** (`coding_completion` prepending `partial_solution`; `data_analysis/cta` schema) in `scripts/eval_benchmarks.py` and re-score `results/baseline_4b_thinking_100.json` offline.
+3. **Push 4B to 3×–4× byte reduction (4.0–5.5 bpp) & 12×–15× param reduction**:
+   - Run **all-1c** (`~2.29 GB`, 3.97× smaller, 15.5× fewer params) AND **sensitivity-guided `kl_block` 5.0 bpp / 5.5 bpp** (using `residual_modules` from `results/layer_sensitivity_4b.json`) WITH the newly fixed multiplicative `stage_recover` (and test combining `prune_mlp` 10–20% + lattice + `recover`!).
+   - Build a **leak-free thinking-mode calibration tensor** (`data/calib_thinking_4b.pt`) by generating teacher `<think>...</think>` rollouts on prompts drawn strictly from the untouched disjoint pool (9,848 MMLU + 1,136 LiveBench excluding `mmlu_pro_{100,2000}` and `livebench_{100,200}`) so GPTQ Hessians and `stage_recover` targets match the thinking distribution (currently `calib_heldout.pt` has only non-thinking prompts!).
+4. **Validate on Qwen3.5-9B**:
+   - Run 9B thinking baseline on `mmlu_pro_100.jsonl` + `livebench_100.jsonl` via `scripts/fast_eval_thinking.py` (bf16 weights ~18.8 GB on a 24 GB 3090 → use `--batch-size 12` or `16`; `FastQwen35Engine` auto-sizes the KV block pool).
+   - Apply the validated 4B compression + recovery recipe to 9B (remembering 9B's **untied** `embed_tokens` + `lm_head`: test `embed_residual=False, lm_head_residual=False` vs `lm_head_residual=True`).
+5. **Final `strict` evaluation**: Run final selected 4B & 9B checkpoints (via `--checkpoint` reload!) on larger disjoint splits (`mmlu_pro_500` / `mmlu_pro_2000` + `livebench_200`, sharded across both 3090s) enforcing `strict` ≤5% relative drop on every metric.
+
+---
+
+## 6. Dead Ends (do NOT retry)
+- Non-thinking evaluation (`enable_thinking=False`) or greedy thinking decoding (causes repetition loops).
+- Raw additive `lr_scales >= 1e-4` on lattice scales (causes explosion; use multiplicative `alpha` now in `recover_lattice_scales`).
+- `DynamicCache` + synchronous batching in HF `generate()` for thinking eval (46 ms/step CPU launch bound + allocator OOM retries; always use `scripts/fast_eval_thinking.py`).
+- Passing `attn_mask` to PyTorch SDPA on static caches (disables FlashAttention, 4.3× slower).
+- Per-column budget-reserve lattice GPTQ (`encode_gptq_lattice`), wrong Cholesky factorizations (`C = Linv.T`), `torch.compile(..., dynamic=True)` in lattice encoder loop, CUPTI profiler with CUDA graphs, `model.to(dtype=...)` on reload (casts fp32 RoPE `inv_freq`), `model.tie_weights()` after replacing embeddings.
+- Pre-fix loader artifacts (`results/search_4b_*`, `results/control_4b_identity.json`) and pre-thinking baselines (`results/baseline_*` without `_thinking_`) for compression decisions.

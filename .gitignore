@@ -5,6 +5,7 @@ models/
 checkpoints/
 **/checkpoint/
 **/checkpoint-*/
+results/ckpt_*/
 *.safetensors
 *.gguf
 *.ckpt

@@ -557,11 +557,16 @@ def run_compression_core(
     if measure_speed and speed_input is not None:
         baseline_speed = st.measure_decode_speed(model, speed_input, speed_max_new_tokens)
 
-    # Capture teacher hidden states on probe batches before any edits if distill present.
+    # Capture teacher hidden states on probe batches before any edits if distill/recover present.
     context: Dict[str, Any] = {}
     distill_targets = _default_distill_targets(model, stage_list)
     if distill_targets:
         context["teacher_targets"] = st.collect_layer_outputs(model, batches, distill_targets, storage_dtype=torch.float32)
+    rec_cfgs = [s.get("cfg", {}) for s in stage_list if s.get("stage") in ("recover", "recover_scales", "distill_scales")]
+    if rec_cfgs and batches:
+        max_tb = max(int(c.get("max_teacher_batches", len(batches))) for c in rec_cfgs)
+        topk = max(int(c.get("teacher_topk", 256)) for c in rec_cfgs)
+        context["recovery_teacher"] = iv.collect_recovery_teacher(model, batches[:max_tb], topk=topk)
     context["calibration_batches"] = batches
 
     _print = (lambda *a, **k: print(*a, **k)) if verbose else (lambda *a, **k: None)
